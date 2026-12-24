@@ -1,0 +1,39 @@
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const {spawn}=require('node:child_process');
+const {once}=require('node:events');
+const {mkdtempSync,rmSync}=require('node:fs');
+const {tmpdir}=require('node:os');
+const {join}=require('node:path');
+test('new clients: lobbies, bot, and account-backed ranked solo over HTTP',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'snake-next-'));
+  const child=spawn(process.execPath,['server.cjs'],{
+    cwd:join(__dirname,'..'),env:{...process.env,PORT:'0',SNAKE_LADDER_DB:join(dir,'ladder.sqlite')},stdio:['ignore','pipe','inherit']
+  });
+  t.after(async()=>{if(child.exitCode==null){const exit=once(child,'exit');child.kill();await exit;}rmSync(dir,{recursive:true,force:true});});
+  const [data]=await once(child.stdout,'data');
+  const port=String(data).trim().match(/ready on (\d+)/)[1];
+  const root='http://127.0.0.1:'+port;
+  const post=async payload=>(await fetch(root+'/game',{
+    method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload)
+  })).json();
+  const open=await post({type:'create',protocol:4,public:true,rules:{width:24}});
+  const closed=await post({type:'create',protocol:4});
+  const bot=await post({type:'createBot',protocol:4,pause:true,public:true});
+  assert.equal(bot.opponent,'bot');
+  assert.equal(bot.status,'ready');
+  assert.deepEqual((await post({type:'list'})).lobbies.map(r=>r.code),[open.code]);
+  assert.equal((await post({type:'join',protocol:4,code:bot.code})).type,'error');
+  assert.equal((await post({type:'ready',token:bot.token})).status,'running');
+  assert.equal((await post({type:'join',protocol:4,code:open.code})).status,'ready');
+  assert.deepEqual((await post({type:'list'})).lobbies,[]);
+  assert.equal((await post({type:'join',protocol:4,code:closed.code})).status,'ready');
+  assert.equal((await post({type:'createSolo',protocol:4})).type,'error');
+  const account=await post({type:'register',username:'SmokePlayer',password:'stage-test-pass-2'});
+  assert.equal(account.account.username,'SmokePlayer');
+  const solo=await post({type:'createSolo',protocol:4,pause:true,accountToken:account.accountToken});
+  assert.equal(solo.kind,'solo');
+  assert.equal(solo.players.length,1);
+  assert.equal(solo.canPause,true);
+  for(const mode of ['solo','online','bot'])assert.deepEqual((await post({type:'leaderboard',mode})).rows,[]);
+});

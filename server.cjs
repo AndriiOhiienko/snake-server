@@ -1,6 +1,25 @@
 const http = require('node:http');
 const {randomUUID,randomInt} = require('node:crypto');
+const {createLadder, LadderError} = require('./ladder.cjs');
+const ladder = createLadder({
+  path:process.env.SNAKE_LADDER_DB,
+  url:process.env.TURSO_DATABASE_URL,
+  authToken:process.env.TURSO_AUTH_TOKEN
+});
 const rooms = new Map(), sessions = new Map();
+const authAttempts=new Map();
+function allowAuth(req,name){
+  const now=Date.now();
+  for(const [key,value] of authAttempts)if(value.until<=now)authAttempts.delete(key);
+  const keys=['source:'+req.socket.remoteAddress,'account:'+String(name??'').slice(0,64).normalize('NFKC').trim().toLowerCase()];
+  if(authAttempts.size>=10000||keys.some((key,i)=>(authAttempts.get(key)?.count||0)>=[30,8][i]))return false;
+  for(const key of keys){
+    const bucket=authAttempts.get(key)||{count:0,until:now+60000};
+    bucket.count++;
+    authAttempts.set(key,bucket);
+  }
+  return true;
+}
 const W=18,H=22, dirs={UP:[0,-1],DOWN:[0,1],LEFT:[-1,0],RIGHT:[1,0]};
 const eq=(a,b)=>a.x===b.x && a.y===b.y;
 function isOpen(r,c) {
@@ -23,7 +42,9 @@ function food(r) {
 }
 const defaults={mode:'classic',respawnSeconds:3,speed:100,width:18,height:22,shape:'rectangle',bonuses:false,traps:false,itemMin:15,itemMax:25};
 function normalizeRules(raw={}) {
-  const r={...defaults,...raw};
+  const allowed=[...Object.keys(defaults),'endCondition','targetScore','timeLimitSeconds'];
+  const input=raw&&typeof raw==='object'?raw:{};
+  const r={...defaults,...Object.fromEntries(allowed.filter(key=>Object.hasOwn(input,key)).map(key=>[key,input[key]]))};
   r.mode=r.mode==='respawn'?'respawn':'classic';
   r.respawnSeconds=Math.max(1,Math.min(10,Number(r.respawnSeconds)||3));
   r.speed=Math.max(60,Math.min(250,Number(r.speed)||100));
@@ -33,6 +54,9 @@ function normalizeRules(raw={}) {
   r.bonuses=!!r.bonuses; r.traps=!!r.traps;
   r.itemMin=Math.max(5,Math.min(60,Math.round(Number(r.itemMin)||15)));
   r.itemMax=Math.max(r.itemMin,Math.min(90,Math.round(Number(r.itemMax)||25)));
+  r.endCondition=['score','time'].includes(r.endCondition)?r.endCondition:'space';
+  r.targetScore=Math.max(10,Math.min(1000,Math.round((Number(r.targetScore)||100)/10)*10));
+  r.timeLimitSeconds=Math.max(30,Math.min(1800,Math.round(Number(r.timeLimitSeconds)||120)));
   return r;
 }
 function spawnPair(r) {
@@ -94,12 +118,43 @@ function candidates(r,p,ignoredPlayers=[]) {
   return out;
 }
 function respawnSpot(r,p) {
-  const list=candidates(r,p);return list.length?list[randomInt(list.length)]:null;
+  const path=c=>{
+    const [dx,dy]=dirs[c.dir];
+    return [...c.body,...[1,2,3].map(i=>({x:c.head.x+dx*i,y:c.head.y+dy*i}))];
+  };
+  const list=candidates(r,p).filter(c=>r.players.every(q=>q===p||!q.spawnPreview||
+    (!path(c).some(a=>path(q.spawnPreview).some(b=>eq(a,b))) &&
+     Math.max(Math.abs(c.head.x-q.spawnPreview.head.x),Math.abs(c.head.y-q.spawnPreview.head.y))>4)));
+  return list.length?list[randomInt(list.length)]:null;
+}
+function canUsePreview(r,p,c) {
+  return c && c.body.every(cell=>!occupied(r,cell,[p])) &&
+    areaClear(r,c.head,[p]) && safePath(r,c.head,c.dir,[p]);
 }
 function finishByLength(r,lengths,reason) {
-  r.status='finished';
   const winner=lengths[0]===lengths[1]?null:lengths[0]>lengths[1]?0:1;
-  r.result={reason,winner,lengths};
+  finish(r,{reason,winner,lengths});
+}
+function finish(r,result) {
+  r.status='finished';
+  r.result=result;
+  if(!ladder || !r.ranked) return;
+  const accountIds=r.players.filter(p=>!p.bot).map(p=>p.account.id);
+  const entry={id:r.matchId,mode:r.kind,accountIds,winner:result.winner,score:r.players[0].score};
+  result.saving=true;
+  void (async()=>{
+    for(let i=0;i<3;i++){
+      try { await ladder.record(entry); return; }
+      catch {
+        if(i<2)await new Promise(resolve=>setTimeout(resolve,300*(2**i)));
+      }
+    }
+    result.saveFailed=true;
+    console.error('Could not save a ranked Snake result');
+  })().finally(()=>{
+    delete result.saving;
+    if(rooms.get(r.code)===r&&r.result===result)publish(r);
+  });
 }
 function finishNoSpawn(r,p) {
   const lengths=r.players.map(q=>q.body.length||q.deathLength||0);
@@ -124,29 +179,69 @@ function findRespawnPair(r) {
 }
 function reset(r) {
   r.round++;
+  r.matchId=randomUUID();
   r.step=0;
   r.begin=Date.now()+950;
+  r.endsAt=r.rules.endCondition==='time'?r.begin+r.rules.timeLimitSeconds*1000:0;
   r.nextTick=r.begin+r.rules.speed;
   r.items=[]; r.nextItem=Date.now()+randomInt(r.rules.itemMin*1000,r.rules.itemMax*1000+1);
   const pair=r.players.length===2?spawnPair(r):null;
   r.players.forEach((p,i)=>{
-    p.body=pair?pair.bodies[i]:[];
+    const x=Math.floor(r.rules.width/2),y=Math.floor(r.rules.height/2);
+    p.body=pair?pair.bodies[i]:r.kind==='solo'?[0,1,2,3].map(offset=>({x:x-offset,y})):[];
     p.dir=pair?pair.directions[i]:'RIGHT'; p.turns=[]; p.score=0; p.applied=p.seq;
-    p.grow=0; p.respawnsAt=0; p.shield=false; p.deathLength=0;
+    p.grow=0; p.respawnsAt=0; p.spawnPreview=null; p.shield=false; p.deathLength=0;
   });
-  r.food=food(r); r.status=r.players.length===2?'running':'waiting'; r.result=null;
-  r.players.forEach(p=>p.ready=false);
+  r.food=food(r); r.status=r.players.length===2||r.kind==='solo'?'running':'waiting'; r.result=null;
+  r.players.forEach(p=>p.ready=!!p.bot);
 }
 function remove(r) {
   rooms.delete(r.code);
   for(const p of r.players) {
+    if(p.bot)continue;
     sessions.delete(p.token);
     p.stream?.end('data: '+JSON.stringify({type:'ended',message:'Комната закрыта'})+'\n\n');
   }
 }
+function steerBot(r,p) {
+  if(!p.body.length) return;
+  const [dx,dy]=dirs[p.dir],head=p.body[0];
+  const key=c=>c.y*r.rules.width+c.x;
+  const blocked=new Set(r.players.flatMap(q=>q.body.map(key)));
+  if(p.grow===0)blocked.delete(key(p.body.at(-1)));
+  for(const item of r.items)if(item.kind==='bomb')blocked.add(key(item.cell));
+  const rival=r.players[0];
+  if(rival.body.length){
+    const h=rival.body[0], [rx,ry]=dirs[rival.dir];
+    for(const [x,y] of Object.values(dirs)){
+      if(x*rx+y*ry>=0 && isOpen(r,{x:h.x+x,y:h.y+y}))blocked.add(key({x:h.x+x,y:h.y+y}));
+    }
+  }
+  let best=-Infinity, choice=p.dir;
+  for(const [dir,[x,y]] of Object.entries(dirs)){
+    if(x*dx+y*dy<0)continue;
+    const next={x:head.x+x,y:head.y+y};
+    if(!isOpen(r,next)||blocked.has(key(next)) ||
+       (r.food&&eq(next,r.food)&&eq(next,p.body.at(-1))))continue;
+    const seen=new Set([key(next)]), queue=[next];
+    for(let i=0;i<queue.length;i++)for(const [sx,sy] of Object.values(dirs)){
+      const current=queue[i], c={x:current.x+sx,y:current.y+sy}, id=key(c);
+      if(isOpen(r,c)&&!blocked.has(id)&&!seen.has(id)){seen.add(id);queue.push(c);}
+    }
+    const distance=r.food?Math.abs(next.x-r.food.x)+Math.abs(next.y-r.food.y):0;
+    const score=Math.min(seen.size,60)-distance*2+(dir===p.dir?0.25:0);
+    if(score>best){best=score;choice=dir;}
+  }
+  if(choice!==p.dir)p.turns.push({direction:choice,seq:++p.seq});
+}
 function tick(r) {
   if(r.status!=='running'||Date.now()<r.begin) return;
   const now=Date.now();
+  if(r.endsAt&&now>=r.endsAt){
+    finishByLength(r,r.players.map(p=>p.body.length),'time');
+    publish(r);
+    return;
+  }
   if(now<(r.nextTick||r.begin))return;
   r.nextTick=Math.max(now+1,r.nextTick+r.rules.speed);
   r.items=r.items.filter(i=>i.expires>now);
@@ -172,18 +267,23 @@ function tick(r) {
     }
     r.nextItem=now+randomInt(r.rules.itemMin*1000,r.rules.itemMax*1000+1);
   }
-  if(r.players.length===2 && r.players.every(p=>p.respawnsAt&&now>=p.respawnsAt)) {
-    const pair=findRespawnPair(r);
-    if(!pair){finishByLength(r,r.players.map(p=>p.deathLength),'double-death');publish(r);return;}
-    for(const [i,c] of pair.entries()){const p=r.players[i];p.body=c.body;p.dir=c.dir;p.respawnsAt=0;p.turns=[];p.applied=p.seq;}
-  } else for(const p of r.players) if(p.respawnsAt && now>=p.respawnsAt) {
-    const candidate=respawnSpot(r,p);
-    if(!candidate){finishNoSpawn(r,p);publish(r);return;}
-    p.body=candidate.body;p.dir=candidate.dir;p.respawnsAt=0;p.turns=[];p.applied=p.seq;
+  const spawned=new Set();
+  for(const p of r.players) if(p.respawnsAt && now>=p.respawnsAt) {
+    if(!canUsePreview(r,p,p.spawnPreview)){
+      p.spawnPreview=respawnSpot(r,p);
+      if(!p.spawnPreview){finishNoSpawn(r,p);publish(r);return;}
+      p.respawnsAt=now+1000;
+      continue;
+    }
+    const candidate=p.spawnPreview;
+    p.body=candidate.body;p.dir=candidate.dir;p.respawnsAt=0;p.spawnPreview=null;p.turns=[];p.applied=p.seq;
+    spawned.add(p);
   }
+  const bot=r.players.find(p=>p.bot);
+  if(bot&&!spawned.has(bot))steerBot(r,bot);
   r.step++;
   const n=r.players.map(p=>{
-    if(!p.body.length)return null;
+    if(!p.body.length||spawned.has(p))return null;
     const turn=p.turns.shift();
     if(turn){p.dir=turn.direction;p.applied=turn.seq}
     const [x,y]=dirs[p.dir];
@@ -228,7 +328,7 @@ function tick(r) {
     r.items=r.items.filter(q=>q!==item);
   }
   if(dead.some(Boolean)) {
-    if(r.rules.mode!=='respawn') {r.status='finished';r.result={reason:'collision',winner:dead.every(Boolean)?null:dead[0]?1:0,lengths:r.players.map(p=>p.body.length)};publish(r);return}
+    if(r.rules.mode!=='respawn') {finish(r,{reason:'collision',winner:r.kind==='solo'||dead.every(Boolean)?null:dead[0]?1:0,lengths:r.players.map(p=>p.body.length)});publish(r);return}
     const before=r.players.map(p=>p.body.length);
     for(let i=0;i<2;i++)if(dead[i]){r.players[i].grow=0;r.players[i].shield=false;r.players[i].deathLength=before[i];r.players[i].body=[];r.players[i].turns=[];r.players[i].applied=r.players[i].seq;r.players[i].respawnsAt=now+r.rules.respawnSeconds*1000;}
   }
@@ -238,17 +338,35 @@ function tick(r) {
     if(eat[i]) p.score+=10;
     else if(p.grow>0)p.grow--;else p.body.pop();
   });
-  if(eat.some(Boolean)) {r.food=food(r);if(!r.food) {if(r.items.length){r.food=r.items.pop().cell}else finishByLength(r,r.players.map(p=>p.body.length||p.deathLength),'board-full')}}
+  if(eat.some(Boolean)) {r.food=food(r);if(!r.food) {if(r.items.length){r.food=r.items.pop().cell}else if(r.kind==='solo')finish(r,{reason:'board-full',winner:0,lengths:[r.players[0].body.length]});else finishByLength(r,r.players.map(p=>p.body.length||p.deathLength),'board-full')}}
+  if(r.status==='running'&&r.rules.endCondition==='score'){
+    const reached=r.players.findIndex(p=>p.score>=r.rules.targetScore);
+    if(reached>=0)finish(r,{reason:'score',winner:reached,lengths:r.players.map(p=>p.body.length)});
+  }
+  if(r.status==='running'&&dead.some(Boolean)){
+    if(dead.every(Boolean)){
+      const pair=findRespawnPair(r);
+      if(pair)r.players.forEach((p,i)=>{p.spawnPreview=pair[i];});
+    }else{
+      const player=r.players[dead.findIndex(Boolean)];
+      player.spawnPreview=respawnSpot(r,player);
+    }
+  }
   publish(r);
 }
 function snapshot(r,p) {
   const snapshotNow=r.status==='paused'?(r.pausedAt||Date.now()):Date.now();
-  const modern=r.players.length===2&&r.players.every(q=>q.v4);
+  const modern=r.kind==='solo'||(r.players.length===2&&r.players.every(q=>q.v4));
   return {type:'state',code:r.code,you:r.players.indexOf(p),status:r.status,food:r.food,
     protocol:modern?4:3,features:{respawn:modern,items:modern,settings:true},rules:r.rules,items:modern?r.items:[],result:r.result,
-    stream:true,rev:r.rev,round:r.round,canPause:r.players.length===2&&r.players.every(q=>q.pause),
+    stream:true,rev:r.rev,round:r.round,canPause:(r.players.length===2||r.kind==='solo')&&r.players.every(q=>q.pause),
+    kind:r.kind,opponent:r.kind==='bot'?'bot':undefined,ranked:r.ranked||undefined,
+    remainingMs:r.endsAt?(['waiting','ready'].includes(r.status)?r.rules.timeLimitSeconds*1000:
+      Math.max(0,r.endsAt-Math.max(snapshotNow,r.begin))):undefined,
     step:r.step,applied:p.applied,hold:Math.max(0,r.begin-Date.now()),
-    ready:r.players.map(q=>!!q.ready),players:r.players.map(q=>({body:q.body,score:q.score,skin:q.skin||'emerald',respawnMs:Math.max(0,(q.respawnsAt||0)-snapshotNow),shield:!!q.shield,deathLength:q.deathLength||0}))};
+    ready:r.players.map(q=>!!q.ready),players:r.players.map(q=>({body:q.body,score:q.score,skin:q.skin||'emerald',
+      respawnMs:Math.max(0,(q.respawnsAt||0)-snapshotNow),respawnBody:r.result?[]:q.spawnPreview?.body||[],
+      shield:!!q.shield,shieldMs:q.shield?Math.max(0,q.shieldUntil-snapshotNow):0,deathLength:q.deathLength||0}))};
 }
 function pushState(r,p) {
   if(!p.stream || p.stream.destroyed || p.stream.writableNeedDrain) return;
@@ -269,21 +387,39 @@ function subscribe({r,p},res) {
   res.on('drain',()=>{if(p.stream===res) pushState(r,p)});
   pushState(r,p);
 }
-function action(m) {
-  if(m.type==='create' || m.type==='join') {
+function action(m,account=null) {
+  if(m.type==='list'){
+    const now=Date.now();
+    return {type:'lobbies',lobbies:[...rooms.values()].filter(r=>
+      r.public&&r.status==='waiting'&&r.players.length===1&&now-r.players[0].seen<=6000
+    ).slice(0,30).map(r=>({code:r.code,mode:r.rules.mode,width:r.rules.width,height:r.rules.height,ranked:r.ranked}))};
+  }
+  if(['create','join','createBot','createSolo'].includes(m.type)) {
     let r;
-    if(m.type==='create') {
+    if(m.type!=='join') {
       if(rooms.size>=200) return {type:'error',message:'Сервер занят'};
+      const kind=m.type==='createBot'?'bot':m.type==='createSolo'?'solo':'online';
+      const ranked=kind==='solo'||m.ranked===true;
+      if(ranked&&!account)return {type:'error',message:'Для рейтинга войди в аккаунт'};
+      if((ranked||kind==='bot')&&!(m.protocol>=4))return {type:'error',message:'Обнови игру для этого режима'};
       let code; do {code=String(randomInt(100000,1000000))} while(rooms.has(code));
-      r={code,players:[],rev:0,round:0,rules:normalizeRules(m.rules),items:[],v4:m.protocol>=4};rooms.set(code,r);
+      r={code,kind,ranked,public:kind==='online'&&m.public===true,
+        players:[],rev:0,round:0,rules:normalizeRules(ranked?{}:m.rules),items:[],v4:m.protocol>=4};
+      rooms.set(code,r);
     } else {
       r=rooms.get(String(m.code));
-      if(!r||r.players.length!==1) return {type:'error',message:'Комната не найдена или занята'};
+      if(!r||r.kind!=='online'||r.status!=='waiting'||r.players.length!==1||Date.now()-r.players[0].seen>6000)
+        return {type:'error',message:'Комната не найдена или занята'};
+      if(r.ranked&&(!account||!(m.protocol>=4)||r.players[0].account.id===account.id))
+        return {type:'error',message:'Для рейтингового матча нужны два разных аккаунта и обновлённая игра'};
     }
     const skins=['emerald','ocean','sunset','violet'];
     const p={token:randomUUID(),seen:Date.now(),pause:m.pause===true,seq:0,skin:skins.includes(m.skin)?m.skin:'emerald'};
     p.v4=m.protocol>=4;
-    r.players.push(p);sessions.set(p.token,{r,p});reset(r);
+    if(account)p.account=account;
+    r.players.push(p);sessions.set(p.token,{r,p});
+    if(r.kind==='bot')r.players.push({bot:true,v4:true,pause:true,seq:0,skin:p.skin==='ocean'?'violet':'ocean'});
+    reset(r);
     if(r.players.length===2 && r.players.every(q=>q.v4))r.status='ready';
     else if(r.players.length===2){r.rules=normalizeRules({});reset(r);r.status='running';}
     publish(r);
@@ -293,12 +429,13 @@ function action(m) {
   if(!session) return {type:'ended',message:'Комната закрыта'};
   const {r,p}=session;p.seen=Date.now();
   if(m.type==='leave') {remove(r);return {type:'ended'}}
-  if(m.type==='configure' && r.players[0]===p && r.players.length===1 && r.status==='waiting') {
+  if(m.type==='configure' && !r.ranked && r.players[0]===p && r.players.length===1 && r.status==='waiting') {
     r.rules=normalizeRules(m.rules);reset(r);publish(r);return snapshot(r,p);
   }
   if(m.type==='ready' && r.players.length===2 && r.status==='ready' && p.v4) {
     p.ready=true;
     if(r.players.every(q=>q.ready)){r.status='running';r.begin=Date.now()+950;r.nextTick=r.begin+r.rules.speed;
+      if(r.endsAt)r.endsAt=r.begin+r.rules.timeLimitSeconds*1000;
       r.nextItem=r.begin+randomInt(r.rules.itemMin*1000,r.rules.itemMax*1000+1);}
     publish(r);return snapshot(r,p);
   }
@@ -331,10 +468,11 @@ function action(m) {
     publish(r);
   }
   if(m.type==='resume' && r.status==='paused') {
-    const shift=Date.now()-(r.pausedAt||Date.now());
+    const shift=Date.now()-(r.pausedAt||Date.now())+450;
+    if(r.endsAt)r.endsAt+=shift;
     for(const q of r.players)if(q.respawnsAt)q.respawnsAt+=shift;
-    for(const item of r.items)item.expires+=shift+450;
-    for(const p of r.players)if(p.shield)p.shieldUntil+=shift+450;
+    for(const item of r.items)item.expires+=shift;
+    for(const p of r.players)if(p.shield)p.shieldUntil+=shift;
     r.nextItem+=shift;r.status='running';r.begin=Date.now()+450;r.nextTick=r.begin+r.rules.speed;r.step=0;publish(r);
   }
   return snapshot(r,p);
@@ -342,21 +480,34 @@ function action(m) {
 setInterval(()=>{
   const now=Date.now();
   for(const r of rooms.values()) {
-    if(r.players.some(p=>now-p.seen>6000)) remove(r); else tick(r);
+    if(r.players.some(p=>!p.bot&&now-p.seen>6000)) remove(r); else tick(r);
   }
 },20);
 const server=http.createServer((req,res)=>{
   const reply=(obj,status=200)=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});res.end(JSON.stringify(obj))};
-  if(req.method==='GET' && req.url==='/') return reply({game:'Snake',status:'online',protocol:4,region:process.env.RENDER_REGION});
+  if(req.method==='GET' && req.url==='/') return reply({game:'Snake',status:'online',release:'1.6.0',protocol:4,lobbies:true,bot:true,accounts:!!ladder,region:process.env.RENDER_REGION});
   if(req.method!=='POST' || req.url!=='/game') return reply({type:'error',message:'Not found'},404);
   let body='';req.setEncoding('utf8');
   req.on('data',d=>{body+=d;if(body.length>2048) req.destroy()});
-  req.on('end',()=>{
+  req.on('end',async()=>{
     try {
       const m=JSON.parse(body);
+      if(['register','login','logout','leaderboard'].includes(m.type)){
+        if(!ladder)return reply({type:'error',message:'Аккаунты и рейтинги пока недоступны'});
+        if(m.type==='leaderboard') return reply({type:'leaderboard',mode:m.mode,rows:await ladder.list(m.mode)});
+        if(m.type==='logout'){await ladder.logout(m.accountToken);return reply({type:'logout'});}
+        if(!allowAuth(req,m.username))return reply({type:'error',message:'Слишком много попыток. Попробуй через минуту'});
+        const {account,token}=await ladder[m.type](m.username,m.password);
+        return reply({type:'account',account,accountToken:token});
+      }
       if(m.type==='stream' && sessions.has(m.token)) return subscribe(sessions.get(m.token),res);
-      reply(action(m));
-    } catch {reply({type:'error',message:'Ошибка запроса'},400)}
+      const entering=['create','join','createBot','createSolo'].includes(m.type);
+      const account=entering&&m.accountToken?await ladder?.lookupAccount(m.accountToken):null;
+      reply(action(m,account));
+    } catch(error) {
+      if(error instanceof LadderError)return reply({type:'error',message:error.message});
+      reply({type:'error',message:'Ошибка запроса'},400);
+    }
   });
 });
 setInterval(()=>{
@@ -364,4 +515,11 @@ setInterval(()=>{
     if(p.stream && !p.stream.destroyed && !p.stream.writableNeedDrain) p.stream.write(': ping\n\n');
   }
 },1500);
-server.listen(Number(process.env.PORT||10000),'0.0.0.0',()=>console.log('Snake server ready on '+server.address().port));
+function listen(){
+  server.listen(Number(process.env.PORT||10000),'0.0.0.0',()=>console.log('Snake server ready on '+server.address().port));
+}
+if(ladder)ladder.ready.then(listen,()=>{
+  console.error('Snake account storage did not initialize. Check the database endpoint and credentials.');
+  process.exit(1);
+});
+else listen();
