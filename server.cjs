@@ -149,18 +149,29 @@ function tick(r) {
   const now=Date.now();
   if(now<(r.nextTick||r.begin))return;
   r.nextTick=Math.max(now+1,r.nextTick+r.rules.speed);
+  r.items=r.items.filter(i=>i.expires>now);
+  for(const p of r.players) if(p.shield && p.shieldUntil<=now)p.shield=false;
   if((r.rules.bonuses||r.rules.traps) && now>=r.nextItem) {
     const cells=[];
     for(let y=0;y<r.rules.height;y++)for(let x=0;x<r.rules.width;x++){
       const c={x,y};if(isOpen(r,c)&&!occupied(r,c))cells.push(c);
     }
     if(cells.length){
-      const kinds=r.rules.bonuses?['apple','shield']:[];if(r.rules.traps)kinds.push('bomb');
-      r.items.push({cell:cells[randomInt(cells.length)],kind:kinds[randomInt(kinds.length)],expires:now+8000});
+      const heads=r.players.filter(p=>p.body.length).map(p=>p.body[0]);
+      const near=r.rules.traps?cells.filter(c=>{
+        const d=Math.min(...heads.map(h=>Math.abs(h.x-c.x)+Math.abs(h.y-c.y)));
+        return d>=2 && d<=5;
+      }):[];
+      const kinds=r.rules.bonuses?['apple']:[];
+      if(r.rules.bonuses && !r.players.some(p=>p.shield) && !r.items.some(i=>i.kind==='shield'))kinds.push('shield');
+      if(near.length)kinds.push('bomb');
+      if(kinds.length){
+        const kind=kinds[randomInt(kinds.length)], pool=kind==='bomb'?near:cells;
+        r.items.push({cell:pool[randomInt(pool.length)],kind,expires:now+6000});
+      }
     }
     r.nextItem=now+randomInt(r.rules.itemMin*1000,r.rules.itemMax*1000+1);
   }
-  r.items=r.items.filter(i=>i.expires>now);
   if(r.players.length===2 && r.players.every(p=>p.respawnsAt&&now>=p.respawnsAt)) {
     const pair=findRespawnPair(r);
     if(!pair){finishByLength(r,r.players.map(p=>p.deathLength),'double-death');publish(r);return;}
@@ -207,7 +218,7 @@ function tick(r) {
   }));
   for(let i=0;i<2;i++) if(!dead[i]&&n[i]&&r.players[i].body.length) for(const item of r.items) if(eq(n[i],item.cell)) {
     if(item.kind==='apple') {r.players[i].grow+=3;}
-    if(item.kind==='shield') r.players[i].shield=true;
+    if(item.kind==='shield'){r.players[i].shield=true;r.players[i].shieldUntil=now+12000;}
     if(item.kind==='bomb') {
       if(r.players[i].shield) r.players[i].shield=false;
       else r.players[i].body.splice(Math.max(2,r.players[i].body.length-3));
@@ -320,7 +331,8 @@ function action(m) {
   if(m.type==='resume' && r.status==='paused') {
     const shift=Date.now()-(r.pausedAt||Date.now());
     for(const q of r.players)if(q.respawnsAt)q.respawnsAt+=shift;
-    for(const item of r.items)item.expires+=shift;
+    for(const item of r.items)item.expires+=shift+450;
+    for(const p of r.players)if(p.shield)p.shieldUntil+=shift+450;
     r.nextItem+=shift;r.status='running';r.begin=Date.now()+450;r.nextTick=r.begin+r.rules.speed;r.step=0;publish(r);
   }
   return snapshot(r,p);
