@@ -3,14 +3,40 @@ const {randomUUID,randomInt} = require('node:crypto');
 const rooms = new Map(), sessions = new Map();
 const W=18,H=22, dirs={UP:[0,-1],DOWN:[0,1],LEFT:[-1,0],RIGHT:[1,0]};
 const eq=(a,b)=>a.x===b.x && a.y===b.y;
+function isOpen(r,c) {
+  const {width:W,height:H,shape}=r.rules;
+  if(c.x<0||c.y<0||c.x>=W||c.y>=H)return false;
+  if(shape==='clipped' && ((c.x<2||c.x>=W-2)&&(c.y<2||c.y>=H-2)))return false;
+  if(shape==='island' && Math.abs(c.x-(W-1)/2)<=1 && Math.abs(c.y-(H-1)/2)<=1)return false;
+  return true;
+}
+function occupied(r,c,ignore=[]) {
+  return r.players.some(p=>!ignore.includes(p)&&p.body.some(b=>eq(b,c))) ||
+    (r.items||[]).some(i=>eq(i.cell,c)) || (r.food&&eq(r.food,c));
+}
 function food(r) {
   const cells=[];
-  for(let y=0;y<H;y++) for(let x=0;x<W;x++)
-    if(!r.players.some(p=>p.body.some(c=>eq(c,{x,y})))) cells.push({x,y});
+  for(let y=0;y<r.rules.height;y++) for(let x=0;x<r.rules.width;x++) {
+    const c={x,y}; if(isOpen(r,c)&&!r.items.some(i=>eq(i.cell,c))&&!r.players.some(p=>p.body.some(b=>eq(b,c)))) cells.push(c);
+  }
   return cells.length?cells[randomInt(cells.length)]:null;
 }
-function spawnPair() {
-  const directions=Object.keys(dirs), margin=4;
+const defaults={mode:'classic',respawnSeconds:3,speed:100,width:18,height:22,shape:'rectangle',bonuses:false,traps:false,itemMin:15,itemMax:25};
+function normalizeRules(raw={}) {
+  const r={...defaults,...raw};
+  r.mode=r.mode==='respawn'?'respawn':'classic';
+  r.respawnSeconds=Math.max(1,Math.min(10,Number(r.respawnSeconds)||3));
+  r.speed=Math.max(60,Math.min(250,Number(r.speed)||100));
+  r.width=[18,24,30].includes(Number(r.width))?Number(r.width):18;
+  r.height=({18:22,24:28,30:36})[r.width];
+  r.shape=['rectangle','clipped','island'].includes(r.shape)?r.shape:'rectangle';
+  r.bonuses=!!r.bonuses; r.traps=!!r.traps;
+  r.itemMin=Math.max(5,Math.min(60,Math.round(Number(r.itemMin)||15)));
+  r.itemMax=Math.max(r.itemMin,Math.min(90,Math.round(Number(r.itemMax)||25)));
+  return r;
+}
+function spawnPair(r) {
+  const {width:W,height:H}=r.rules, directions=Object.keys(dirs), margin=4;
   const opposite={UP:'DOWN',DOWN:'UP',LEFT:'RIGHT',RIGHT:'LEFT'};
   for(let attempt=0;attempt<20000;attempt++) {
     const dirName=directions[randomInt(directions.length)],[dx,dy]=dirs[dirName];
@@ -20,26 +46,96 @@ function spawnPair() {
       {x:head.x-dx,y:head.y-dy},
       {x:head.x-dx-side[0],y:head.y-dy-side[1]},
       {x:head.x-dx-2*side[0],y:head.y-dy-2*side[1]}];
-    if(!body.every(c=>c.x>=margin&&c.y>=margin&&c.x<W-margin&&c.y<H-margin)) continue;
+    if(!body.every(c=>isOpen(r,c)&&c.x>=margin&&c.x<W-margin&&c.y>=margin&&c.y<H-margin)) continue;
     const mirror=c=>({x:W-1-c.x,y:H-1-c.y});
     const other=body.map(mirror);
     if(!body.every(a=>other.every(b=>Math.abs(a.x-b.x)+Math.abs(a.y-b.y)>=4))) continue;
     const path=Array.from({length:margin},(_,i)=>({x:head.x+(i+1)*dx,y:head.y+(i+1)*dy}));
-    if(path.some(c=>other.some(b=>eq(c,b))||path.some(b=>eq(c,mirror(b))))) continue;
+    if(path.some(c=>!isOpen(r,c)||other.some(b=>eq(c,b))||path.some(b=>eq(c,mirror(b))))) continue;
     return {bodies:[body,other],directions:[dirName,opposite[dirName]]};
   }
   throw new Error('Не удалось подобрать безопасную стартовую позицию');
+}
+function areaClear(r,head,ignore,otherItems=r.items||[]) {
+  for(let dy=-2;dy<=2;dy++)for(let dx=-2;dx<=2;dx++)if(dx*dx+dy*dy<=4){
+    const c={x:head.x+dx,y:head.y+dy};if(!isOpen(r,c))return false;
+    if(r.players.some(p=>!ignore.includes(p)&&p.body.some(b=>eq(b,c))))return false;
+    if(r.food&&eq(r.food,c))return false;
+    if(otherItems.some(i=>eq(i.cell,c)))return false;
+  }
+  return true;
+}
+function safePath(r,head,dir,ignore) {
+  const [dx,dy]=dirs[dir];
+  const opponent=r.players.find(p=>!ignore.includes(p)&&p.body.length);
+  for(let step=1;step<=3;step++){
+    const c={x:head.x+dx*step,y:head.y+dy*step};
+    if(!isOpen(r,c)||r.players.some(p=>!ignore.includes(p)&&p.body.some(b=>eq(b,c))))return false;
+    if(r.food&&eq(r.food,c)||(r.items||[]).some(i=>eq(i.cell,c)))return false;
+    if(opponent){
+      const [ox,oy]=dirs[opponent.dir],moving={x:opponent.body[0].x+ox*step,y:opponent.body[0].y+oy*step};
+      for(let j=0;j<=3;j++)if(eq(moving,{x:head.x+dx*j,y:head.y+dy*j}))return false;
+    }
+  }
+  return true;
+}
+function candidates(r,p,ignoredPlayers=[]) {
+  const ignore=[p,...ignoredPlayers], out=[];
+  for(let y=0;y<r.rules.height;y++)for(let x=0;x<r.rules.width;x++){
+    const head={x,y};if(!areaClear(r,head,ignore))continue;
+    for(const dir of Object.keys(dirs)){
+      const [dx,dy]=dirs[dir],body=[head,{x:x-dx,y:y-dy},{x:x-2*dx,y:y-2*dy},{x:x-3*dx,y:y-3*dy}];
+      if(!body.every(c=>isOpen(r,c)&&!occupied(r,c,ignore)))continue;
+      if(r.players.some(q=>!ignore.includes(q)&&q.body.some(b=>body.some(c=>eq(b,c)))))continue;
+      if(!safePath(r,head,dir,ignore))continue;
+      out.push({head,dir,body});
+    }
+  }
+  return out;
+}
+function respawnSpot(r,p) {
+  const list=candidates(r,p);return list.length?list[randomInt(list.length)]:null;
+}
+function finishByLength(r,lengths,reason) {
+  r.status='finished';
+  const winner=lengths[0]===lengths[1]?null:lengths[0]>lengths[1]?0:1;
+  r.result={reason,winner,lengths};
+}
+function finishNoSpawn(r,p) {
+  const lengths=r.players.map(q=>q.body.length||q.deathLength||0);
+  finishByLength(r,lengths,'no-safe-respawn');
+}
+function findRespawnPair(r) {
+  const first=candidates(r,r.players[0]), second=candidates(r,r.players[1]);
+  if(!first.length||!second.length)return null;
+  const firstStart=randomInt(first.length),secondStart=randomInt(second.length);
+  for(let ai=0;ai<first.length;ai++)for(let bi=0;bi<second.length;bi++){
+    const a=first[(firstStart+ai)%first.length],b=second[(secondStart+bi)%second.length];
+    if(a.body.some(c=>b.body.some(d=>eq(c,d))))continue;
+    const circlesOverlap=Math.abs(a.head.x-b.head.x)<=4&&Math.abs(a.head.y-b.head.y)<=4;
+    if(circlesOverlap)continue;
+    const [adx,ady]=dirs[a.dir],[bdx,bdy]=dirs[b.dir];
+    const path=(p,dx,dy)=>p.body.concat([1,2,3].map(k=>({x:p.head.x+dx*k,y:p.head.y+dy*k})));
+    const bp=path(b,bdx,bdy);
+    if(path(a,adx,ady).some(c=>bp.some(d=>eq(c,d))))continue;
+    return [a,b];
+  }
+  return null;
 }
 function reset(r) {
   r.round++;
   r.step=0;
   r.begin=Date.now()+950;
-  const pair=r.players.length===2?spawnPair():null;
+  r.nextTick=r.begin+r.rules.speed;
+  r.items=[]; r.nextItem=Date.now()+randomInt(r.rules.itemMin*1000,r.rules.itemMax*1000+1);
+  const pair=r.players.length===2?spawnPair(r):null;
   r.players.forEach((p,i)=>{
     p.body=pair?pair.bodies[i]:[];
     p.dir=pair?pair.directions[i]:'RIGHT'; p.turns=[]; p.score=0; p.applied=p.seq;
+    p.grow=0; p.respawnsAt=0; p.shield=false; p.deathLength=0;
   });
-  r.food=food(r); r.status=r.players.length===2?'running':'waiting';
+  r.food=food(r); r.status=r.players.length===2?'running':'waiting'; r.result=null;
+  r.players.forEach(p=>p.ready=false);
 }
 function remove(r) {
   rooms.delete(r.code);
@@ -50,32 +146,76 @@ function remove(r) {
 }
 function tick(r) {
   if(r.status!=='running'||Date.now()<r.begin) return;
+  const now=Date.now();
+  if(now<(r.nextTick||r.begin))return;
+  r.nextTick=Math.max(now+1,r.nextTick+r.rules.speed);
+  if((r.rules.bonuses||r.rules.traps) && now>=r.nextItem) {
+    const cells=[];
+    for(let y=0;y<r.rules.height;y++)for(let x=0;x<r.rules.width;x++){
+      const c={x,y};if(isOpen(r,c)&&!occupied(r,c))cells.push(c);
+    }
+    if(cells.length){
+      const kinds=r.rules.bonuses?['apple','shield']:[];if(r.rules.traps)kinds.push('bomb');
+      r.items.push({cell:cells[randomInt(cells.length)],kind:kinds[randomInt(kinds.length)],expires:now+8000});
+    }
+    r.nextItem=now+randomInt(r.rules.itemMin*1000,r.rules.itemMax*1000+1);
+  }
+  r.items=r.items.filter(i=>i.expires>now);
+  if(r.players.length===2 && r.players.every(p=>p.respawnsAt&&now>=p.respawnsAt)) {
+    const pair=findRespawnPair(r);
+    if(!pair){finishByLength(r,r.players.map(p=>p.deathLength),'double-death');publish(r);return;}
+    for(const [i,c] of pair.entries()){const p=r.players[i];p.body=c.body;p.dir=c.dir;p.respawnsAt=0;p.turns=[];p.applied=p.seq;}
+  } else for(const p of r.players) if(p.respawnsAt && now>=p.respawnsAt) {
+    const candidate=respawnSpot(r,p);
+    if(!candidate){finishNoSpawn(r,p);publish(r);return;}
+    p.body=candidate.body;p.dir=candidate.dir;p.respawnsAt=0;p.turns=[];p.applied=p.seq;
+  }
   r.step++;
   const n=r.players.map(p=>{
+    if(!p.body.length)return null;
     const turn=p.turns.shift();
     if(turn){p.dir=turn.direction;p.applied=turn.seq}
     const [x,y]=dirs[p.dir];
     return {x:p.body[0].x+x,y:p.body[0].y+y};
   });
-  const eat=n.map(c=>r.food&&eq(c,r.food));
-  const dead=n.map(c=>c.x<0||c.y<0||c.x>=W||c.y>=H);
-  if(eq(n[0],n[1]) || (eq(n[0],r.players[1].body[0])&&eq(n[1],r.players[0].body[0]))) dead.fill(true);
+  const eat=n.map(c=>c&&r.food&&eq(c,r.food));
+  const dead=n.map((c,i)=>!!c&&!isOpen(r,c));
+  if(n[0]&&n[1]&&(eq(n[0],n[1]) || (eq(n[0],r.players[1].body[0])&&eq(n[1],r.players[0].body[0])))) dead.fill(true);
   n.forEach((c,i)=>r.players.forEach((p,j)=>{
+    if(!c||!p.body.length)return;
     if(p.body.slice(0,p.body.length-(eat[j]?0:1)).some(b=>eq(b,c))) dead[i]=true;
   }));
-  if(dead.some(Boolean)) {r.status='finished';publish(r);return}
+  for(let i=0;i<2;i++) if(!dead[i]&&n[i]&&r.players[i].body.length) for(const item of r.items) if(eq(n[i],item.cell)) {
+    if(item.kind==='apple') {r.players[i].grow+=3;}
+    if(item.kind==='shield') r.players[i].shield=true;
+    if(item.kind==='bomb') {
+      if(r.players[i].shield) r.players[i].shield=false;
+      else r.players[i].body.splice(Math.max(2,r.players[i].body.length-3));
+    }
+    r.items=r.items.filter(q=>q!==item);
+  }
+  if(dead.some(Boolean)) {
+    if(r.rules.mode!=='respawn') {r.status='finished';r.result={reason:'collision',winner:dead.every(Boolean)?null:dead[0]?1:0,lengths:r.players.map(p=>p.body.length)};publish(r);return}
+    const before=r.players.map(p=>p.body.length);
+    for(let i=0;i<2;i++)if(dead[i]){r.players[i].grow=0;r.players[i].shield=false;r.players[i].deathLength=before[i];r.players[i].body=[];r.players[i].turns=[];r.players[i].applied=r.players[i].seq;r.players[i].respawnsAt=now+r.rules.respawnSeconds*1000;}
+  }
   r.players.forEach((p,i)=>{
+    if(!p.body.length||!n[i])return;
     p.body.unshift(n[i]);
-    if(eat[i]) p.score+=10; else p.body.pop();
+    if(eat[i]) p.score+=10;
+    else if(p.grow>0)p.grow--;else p.body.pop();
   });
-  if(eat.some(Boolean)) {r.food=food(r);if(!r.food) r.status='finished'}
+  if(eat.some(Boolean)) {r.food=food(r);if(!r.food) {if(r.items.length){r.food=r.items.pop().cell}else finishByLength(r,r.players.map(p=>p.body.length||p.deathLength),'board-full')}}
   publish(r);
 }
 function snapshot(r,p) {
+  const snapshotNow=r.status==='paused'?(r.pausedAt||Date.now()):Date.now();
+  const modern=r.players.length===2&&r.players.every(q=>q.v4);
   return {type:'state',code:r.code,you:r.players.indexOf(p),status:r.status,food:r.food,
+    protocol:modern?4:3,features:{respawn:modern,items:modern,settings:true},rules:r.rules,items:modern?r.items:[],result:r.result,
     stream:true,rev:r.rev,round:r.round,canPause:r.players.length===2&&r.players.every(q=>q.pause),
     step:r.step,applied:p.applied,hold:Math.max(0,r.begin-Date.now()),
-    players:r.players.map(q=>({body:q.body,score:q.score}))};
+    ready:r.players.map(q=>!!q.ready),players:r.players.map(q=>({body:q.body,score:q.score,skin:q.skin||'emerald',respawnMs:Math.max(0,(q.respawnsAt||0)-snapshotNow),shield:!!q.shield,deathLength:q.deathLength||0}))};
 }
 function pushState(r,p) {
   if(!p.stream || p.stream.destroyed || p.stream.writableNeedDrain) return;
@@ -102,23 +242,36 @@ function action(m) {
     if(m.type==='create') {
       if(rooms.size>=200) return {type:'error',message:'Сервер занят'};
       let code; do {code=String(randomInt(100000,1000000))} while(rooms.has(code));
-      r={code,players:[],rev:0,round:0};rooms.set(code,r);
+      r={code,players:[],rev:0,round:0,rules:normalizeRules(m.rules),items:[],v4:m.protocol>=4};rooms.set(code,r);
     } else {
       r=rooms.get(String(m.code));
       if(!r||r.players.length!==1) return {type:'error',message:'Комната не найдена или занята'};
     }
-    const p={token:randomUUID(),seen:Date.now(),pause:m.pause===true,seq:0};
+    const skins=['emerald','ocean','sunset','violet'];
+    const p={token:randomUUID(),seen:Date.now(),pause:m.pause===true,seq:0,skin:skins.includes(m.skin)?m.skin:'emerald'};
+    p.v4=m.protocol>=4;
     r.players.push(p);sessions.set(p.token,{r,p});reset(r);
+    if(r.players.length===2 && r.players.every(q=>q.v4))r.status='ready';
+    else if(r.players.length===2){r.rules=normalizeRules({});reset(r);r.status='running';}
     publish(r);
-    return {...snapshot(r,p),token:p.token};
+  return {...snapshot(r,p),token:p.token};
   }
   const session=sessions.get(m.token);
   if(!session) return {type:'ended',message:'Комната закрыта'};
   const {r,p}=session;p.seen=Date.now();
   if(m.type==='leave') {remove(r);return {type:'ended'}}
+  if(m.type==='configure' && r.players[0]===p && r.players.length===1 && r.status==='waiting') {
+    r.rules=normalizeRules(m.rules);reset(r);publish(r);return snapshot(r,p);
+  }
+  if(m.type==='ready' && r.players.length===2 && r.status==='ready' && p.v4) {
+    p.ready=true;
+    if(r.players.every(q=>q.ready)){r.status='running';r.begin=Date.now()+950;r.nextTick=r.begin+r.rules.speed;
+      r.nextItem=r.begin+randomInt(r.rules.itemMin*1000,r.rules.itemMax*1000+1);}
+    publish(r);return snapshot(r,p);
+  }
   if(m.type==='ping') return {type:'pong'};
   if(m.round!=null && m.round!==r.round) return snapshot(r,p);
-  if(m.type==='turn' && r.status==='running' && Object.hasOwn(dirs,m.direction)) {
+  if(m.type==='turn' && p.body.length && r.status==='running' && Object.hasOwn(dirs,m.direction)) {
     // Include a preceding unacknowledged turn when two commands cross in flight.
     const inputs=[m.prior,m];
     for(const input of inputs){
@@ -140,11 +293,15 @@ function action(m) {
   if(m.type==='restart' && r.status==='finished') {reset(r);publish(r)}
   if(m.type==='pause' && r.status==='running' && r.players.every(q=>q.pause)) {
     r.status='paused';
+    r.pausedAt=Date.now();
     for(const q of r.players) {q.turns=[];q.applied=q.seq;}
     publish(r);
   }
   if(m.type==='resume' && r.status==='paused') {
-    r.status='running';r.begin=Date.now()+450;r.step=0;publish(r);
+    const shift=Date.now()-(r.pausedAt||Date.now());
+    for(const q of r.players)if(q.respawnsAt)q.respawnsAt+=shift;
+    for(const item of r.items)item.expires+=shift;
+    r.nextItem+=shift;r.status='running';r.begin=Date.now()+450;r.nextTick=r.begin+r.rules.speed;r.step=0;publish(r);
   }
   return snapshot(r,p);
 }
@@ -153,10 +310,10 @@ setInterval(()=>{
   for(const r of rooms.values()) {
     if(r.players.some(p=>now-p.seen>6000)) remove(r); else tick(r);
   }
-},100);
+},20);
 const server=http.createServer((req,res)=>{
   const reply=(obj,status=200)=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});res.end(JSON.stringify(obj))};
-  if(req.method==='GET' && req.url==='/') return reply({game:'Snake',status:'online',protocol:3,region:process.env.RENDER_REGION});
+  if(req.method==='GET' && req.url==='/') return reply({game:'Snake',status:'online',protocol:4,region:process.env.RENDER_REGION});
   if(req.method!=='POST' || req.url!=='/game') return reply({type:'error',message:'Not found'},404);
   let body='';req.setEncoding('utf8');
   req.on('data',d=>{body+=d;if(body.length>2048) req.destroy()});
