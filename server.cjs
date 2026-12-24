@@ -191,7 +191,9 @@ function tick(r) {
   });
   // A shield steers away from solid terrain. Reserve the other player's next cell.
   for(const [i,p] of r.players.entries()){
-    if(!p.shield||!n[i]||isOpen(r,n[i]))continue;
+    if(!p.shield||!n[i])continue;
+    const selfHit=p.body.slice(0,p.body.length-(p.grow>0||(r.food&&eq(n[i],r.food))?0:1)).some(c=>eq(c,n[i]));
+    if(isOpen(r,n[i])&&!selfHit)continue;
     p.shield=false;p.turns=[];p.applied=p.seq;
     const h=p.body[0], [dx,dy]=dirs[p.dir];
     let best=0;
