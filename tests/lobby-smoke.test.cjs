@@ -21,6 +21,13 @@ test('new clients: lobbies, bot, and account-backed ranked solo over HTTP',async
   const closed=await post({type:'create',protocol:4});
   const bot=await post({type:'createBot',protocol:4,pause:true,public:true});
   assert.equal(bot.opponent,'bot');
+  assert.equal(bot.botDifficulty,'medium');
+  assert.equal(open.botDifficulty,undefined);
+  for(const [difficulty,expected] of [['easy','easy'],['hard','hard'],['wrong','medium']]){
+    const pacedBot=await post({type:'createBot',protocol:4,botDifficulty:difficulty});
+    assert.equal(pacedBot.botDifficulty,expected);
+    await post({type:'leave',token:pacedBot.token});
+  }
   assert.equal(bot.status,'ready');
   assert.deepEqual((await post({type:'list'})).lobbies.map(r=>r.code),[open.code]);
   assert.equal((await post({type:'join',protocol:4,code:bot.code})).type,'error');
@@ -31,6 +38,10 @@ test('new clients: lobbies, bot, and account-backed ranked solo over HTTP',async
   assert.equal((await post({type:'createSolo',protocol:4})).type,'error');
   const account=await post({type:'register',username:'SmokePlayer',password:'stage-test-pass-2'});
   assert.equal(account.account.username,'SmokePlayer');
+  const rankedBot=await post({type:'createBot',protocol:4,ranked:true,botDifficulty:'easy',accountToken:account.accountToken});
+  assert.equal(rankedBot.botDifficulty,'medium');
+  assert.equal(rankedBot.ranked,true);
+  await post({type:'leave',token:rankedBot.token});
   const solo=await post({type:'createSolo',protocol:4,pause:true,accountToken:account.accountToken});
   assert.equal(solo.kind,'solo');
   assert.equal(solo.players.length,1);

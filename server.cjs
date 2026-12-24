@@ -1,6 +1,7 @@
 const http = require('node:http');
 const {randomUUID,randomInt} = require('node:crypto');
 const {createLadder, LadderError} = require('./ladder.cjs');
+const {chooseBotDirection, normalizeBotDifficulty} = require('./bot.cjs');
 const ladder = createLadder({
   path:process.env.SNAKE_LADDER_DB,
   url:process.env.TURSO_DATABASE_URL,
@@ -191,6 +192,7 @@ function reset(r) {
     p.body=pair?pair.bodies[i]:r.kind==='solo'?[0,1,2,3].map(offset=>({x:x-offset,y})):[];
     p.dir=pair?pair.directions[i]:'RIGHT'; p.turns=[]; p.score=0; p.applied=p.seq;
     p.grow=0; p.respawnsAt=0; p.spawnPreview=null; p.shield=false; p.deathLength=0;
+    if(p.bot)p.brain=null;
   });
   r.food=food(r); r.status=r.players.length===2||r.kind==='solo'?'running':'waiting'; r.result=null;
   r.players.forEach(p=>p.ready=!!p.bot);
@@ -202,37 +204,6 @@ function remove(r) {
     sessions.delete(p.token);
     p.stream?.end('data: '+JSON.stringify({type:'ended',message:'Комната закрыта'})+'\n\n');
   }
-}
-function steerBot(r,p) {
-  if(!p.body.length) return;
-  const [dx,dy]=dirs[p.dir],head=p.body[0];
-  const key=c=>c.y*r.rules.width+c.x;
-  const blocked=new Set(r.players.flatMap(q=>q.body.map(key)));
-  if(p.grow===0)blocked.delete(key(p.body.at(-1)));
-  for(const item of r.items)if(item.kind==='bomb')blocked.add(key(item.cell));
-  const rival=r.players[0];
-  if(rival.body.length){
-    const h=rival.body[0], [rx,ry]=dirs[rival.dir];
-    for(const [x,y] of Object.values(dirs)){
-      if(x*rx+y*ry>=0 && isOpen(r,{x:h.x+x,y:h.y+y}))blocked.add(key({x:h.x+x,y:h.y+y}));
-    }
-  }
-  let best=-Infinity, choice=p.dir;
-  for(const [dir,[x,y]] of Object.entries(dirs)){
-    if(x*dx+y*dy<0)continue;
-    const next={x:head.x+x,y:head.y+y};
-    if(!isOpen(r,next)||blocked.has(key(next)) ||
-       (r.food&&eq(next,r.food)&&eq(next,p.body.at(-1))))continue;
-    const seen=new Set([key(next)]), queue=[next];
-    for(let i=0;i<queue.length;i++)for(const [sx,sy] of Object.values(dirs)){
-      const current=queue[i], c={x:current.x+sx,y:current.y+sy}, id=key(c);
-      if(isOpen(r,c)&&!blocked.has(id)&&!seen.has(id)){seen.add(id);queue.push(c);}
-    }
-    const distance=r.food?Math.abs(next.x-r.food.x)+Math.abs(next.y-r.food.y):0;
-    const score=Math.min(seen.size,60)-distance*2+(dir===p.dir?0.25:0);
-    if(score>best){best=score;choice=dir;}
-  }
-  if(choice!==p.dir)p.turns.push({direction:choice,seq:++p.seq});
 }
 function tick(r) {
   if(r.status!=='running'||Date.now()<r.begin) return;
@@ -277,10 +248,14 @@ function tick(r) {
     }
     const candidate=p.spawnPreview;
     p.body=candidate.body;p.dir=candidate.dir;p.respawnsAt=0;p.spawnPreview=null;p.turns=[];p.applied=p.seq;
+    if(p.bot)p.brain=null;
     spawned.add(p);
   }
   const bot=r.players.find(p=>p.bot);
-  if(bot&&!spawned.has(bot))steerBot(r,bot);
+  if(bot?.body.length&&!spawned.has(bot)){
+    const direction=chooseBotDirection(r,bot,dirs,isOpen,spawned);
+    if(direction!==bot.dir)bot.turns.push({direction,seq:++bot.seq});
+  }
   r.step++;
   const n=r.players.map(p=>{
     if(!p.body.length||spawned.has(p))return null;
@@ -360,7 +335,7 @@ function snapshot(r,p) {
   return {type:'state',code:r.code,you:r.players.indexOf(p),status:r.status,food:r.food,
     protocol:modern?4:3,features:{respawn:modern,items:modern,settings:true},rules:r.rules,items:modern?r.items:[],result:r.result,
     stream:true,rev:r.rev,round:r.round,canPause:(r.players.length===2||r.kind==='solo')&&r.players.every(q=>q.pause),
-    kind:r.kind,opponent:r.kind==='bot'?'bot':undefined,ranked:r.ranked||undefined,
+    kind:r.kind,opponent:r.kind==='bot'?'bot':undefined,botDifficulty:r.botDifficulty,ranked:r.ranked||undefined,
     remainingMs:r.endsAt?(['waiting','ready'].includes(r.status)?r.rules.timeLimitSeconds*1000:
       Math.max(0,r.endsAt-Math.max(snapshotNow,r.begin))):undefined,
     step:r.step,applied:p.applied,hold:Math.max(0,r.begin-Date.now()),
@@ -405,6 +380,7 @@ function action(m,account=null) {
       let code; do {code=String(randomInt(100000,1000000))} while(rooms.has(code));
       r={code,kind,ranked,public:kind==='online'&&m.public===true,
         players:[],rev:0,round:0,rules:normalizeRules(ranked?{}:m.rules),items:[],v4:m.protocol>=4};
+      if(kind==='bot')r.botDifficulty=normalizeBotDifficulty(ranked?null:m.botDifficulty);
       rooms.set(code,r);
     } else {
       r=rooms.get(String(m.code));

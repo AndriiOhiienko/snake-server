@@ -2,6 +2,7 @@
 
 const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
+const { createRequire } = require('node:module');
 const { join } = require('node:path');
 const { test } = require('node:test');
 const vm = require('node:vm');
@@ -9,6 +10,7 @@ const vm = require('node:vm');
 function harness() {
   let now = 100_000;
   const file = join(__dirname, '../server.cjs');
+  const serverRequire = createRequire(file);
   const context = {
     process: { env: {} },
     Date: { now: () => now },
@@ -17,7 +19,7 @@ function harness() {
     require(name) {
       if (name === 'node:http') return { createServer: () => ({ listen() {} }) };
       if (name === './ladder.cjs') return { createLadder: () => null };
-      return require(name);
+      return serverRequire(name);
     }
   };
   const api = vm.runInNewContext(readFileSync(file, 'utf8') +
