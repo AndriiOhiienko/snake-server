@@ -9,10 +9,33 @@ function food(r) {
     if(!r.players.some(p=>p.body.some(c=>eq(c,{x,y})))) cells.push({x,y});
   return cells.length?cells[randomInt(cells.length)]:null;
 }
+function spawnPair() {
+  const directions=Object.keys(dirs), sides=[[-1,0],[1,0],[0,-1],[0,1]];
+  const opposite={UP:'DOWN',DOWN:'UP',LEFT:'RIGHT',RIGHT:'LEFT'};
+  for(let attempt=0;attempt<20000;attempt++) {
+    const dirName=directions[randomInt(directions.length)],[dx,dy]=dirs[dirName];
+    const side=sides[randomInt(sides.length)];
+    if(dx*side[0]+dy*side[1]!==0) continue;
+    const head={x:randomInt(W),y:randomInt(H)};
+    const body=[head,
+      {x:head.x-dx,y:head.y-dy},
+      {x:head.x-dx-side[0],y:head.y-dy-side[1]},
+      {x:head.x-dx-2*side[0],y:head.y-dy-2*side[1]}];
+    if(!body.every(c=>c.x>=0&&c.y>=0&&c.x<W&&c.y<H)) continue;
+    // Both players get at least three clear cells before a wall.
+    if(head.x+dx*3<0||head.x+dx*3>=W||head.y+dy*3<0||head.y+dy*3>=H) continue;
+    const mirror=c=>({x:W-1-c.x,y:H-1-c.y});
+    const other=body.map(mirror);
+    if(!body.every(a=>other.every(b=>Math.abs(a.x-b.x)+Math.abs(a.y-b.y)>=4))) continue;
+    return {bodies:[body,other],directions:[dirName,opposite[dirName]]};
+  }
+  throw new Error('Не удалось подобрать безопасную стартовую позицию');
+}
 function reset(r) {
+  const pair=r.players.length===2?spawnPair():null;
   r.players.forEach((p,i)=>{
-    p.body=Array.from({length:4},(_,j)=>({x:i?16-j:1+j,y:11}));
-    p.dir=p.next=i?'RIGHT':'LEFT'; p.queued=false; p.score=0;
+    p.body=pair?pair.bodies[i]:[];
+    p.dir=p.next=pair?pair.directions[i]:'RIGHT'; p.queued=false; p.score=0;
   });
   r.food=food(r); r.status=r.players.length===2?'running':'waiting';
 }
