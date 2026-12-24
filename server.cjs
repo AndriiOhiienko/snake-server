@@ -92,7 +92,7 @@ function action(m) {
 setInterval(()=>{
   const now=Date.now();
   for(const r of rooms.values()) {
-    if(r.players.some(p=>now-p.seen>30000)) remove(r); else tick(r);
+    if(r.players.some(p=>now-p.seen>5000)) remove(r); else tick(r);
   }
 },100);
 const server=http.createServer((req,res)=>{
