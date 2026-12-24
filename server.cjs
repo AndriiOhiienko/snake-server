@@ -11,8 +11,8 @@ function food(r) {
 }
 function reset(r) {
   r.players.forEach((p,i)=>{
-    p.body=Array.from({length:4},(_,j)=>({x:i?12+j:5-j,y:11}));
-    p.dir=p.next=i?'LEFT':'RIGHT'; p.queued=false; p.score=0;
+    p.body=Array.from({length:4},(_,j)=>({x:i?16-j:1+j,y:11}));
+    p.dir=p.next=i?'RIGHT':'LEFT'; p.queued=false; p.score=0;
   });
   r.food=food(r); r.status=r.players.length===2?'running':'waiting';
 }
@@ -71,7 +71,7 @@ setInterval(()=>{
   for(const r of rooms.values()) {
     if(r.players.some(p=>now-p.seen>30000)) remove(r); else tick(r);
   }
-},170);
+},100);
 const server=http.createServer((req,res)=>{
   const reply=(obj,status=200)=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});res.end(JSON.stringify(obj))};
   if(req.method==='GET' && req.url==='/') return reply({game:'Snake',status:'online'});
@@ -80,4 +80,4 @@ const server=http.createServer((req,res)=>{
   req.on('data',d=>{body+=d;if(body.length>2048) req.destroy()});
   req.on('end',()=>{try {reply(action(JSON.parse(body)))} catch {reply({type:'error',message:'Ошибка запроса'},400)}});
 });
-server.listen(Number(process.env.PORT||10000),'0.0.0.0',()=>console.log('Snake server ready'));
+server.listen(Number(process.env.PORT||10000),'0.0.0.0',()=>console.log('Snake server ready on '+server.address().port));
