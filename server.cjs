@@ -189,7 +189,8 @@ function tick(r) {
       let distance=0;
       for(let j=1;j<=4;j++){
         const c={x:h.x+j*x,y:h.y+j*y};
-        if(!isOpen(r,c)||r.players.some(q=>q.body.some(b=>eq(b,c)))||
+        if(!isOpen(r,c)||r.players.some(q=>q.body.some((b,k)=>
+           eq(b,c) && !(q===p && k===q.body.length-1 && !p.grow)))||
            (n[1-i]&&eq(n[1-i],c))||r.items.some(it=>it.kind==='bomb'&&eq(it.cell,c)))break;
         distance++;
       }
