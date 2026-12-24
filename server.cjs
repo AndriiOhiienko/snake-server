@@ -485,7 +485,7 @@ setInterval(()=>{
 },20);
 const server=http.createServer((req,res)=>{
   const reply=(obj,status=200)=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});res.end(JSON.stringify(obj))};
-  if(req.method==='GET' && req.url==='/') return reply({game:'Snake',status:'online',release:'1.6.0',protocol:4,lobbies:true,bot:true,accounts:!!ladder,region:process.env.RENDER_REGION});
+  if(req.method==='GET' && req.url==='/') return reply({game:'Snake',status:'online',release:'1.6.0',revision:process.env.RENDER_GIT_COMMIT,protocol:4,lobbies:true,bot:true,accounts:!!ladder,region:process.env.RENDER_REGION});
   if(req.method!=='POST' || req.url!=='/game') return reply({type:'error',message:'Not found'},404);
   let body='';req.setEncoding('utf8');
   req.on('data',d=>{body+=d;if(body.length>2048) req.destroy()});
