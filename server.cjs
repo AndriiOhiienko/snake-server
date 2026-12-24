@@ -205,6 +205,26 @@ function remove(r) {
     p.stream?.end('data: '+JSON.stringify({type:'ended',message:'Комната закрыта'})+'\n\n');
   }
 }
+const pointsPerCell = 10;
+const goldenAppleCells = 3;
+
+function keepsTail(r, player, next) {
+  return !next || player.grow > 0 || (r.food && eq(next, r.food)) ||
+    r.items.some(item => item.kind === 'apple' && eq(next, item.cell));
+}
+
+function collisions(r, next) {
+  const dead = next.map(cell => !!cell && !isOpen(r, cell));
+  if (next[0] && next[1] && (eq(next[0], next[1]) ||
+      (eq(next[0], r.players[1].body[0]) && eq(next[1], r.players[0].body[0])))) dead.fill(true);
+  const bodies = r.players.map((player, index) =>
+    keepsTail(r, player, next[index]) ? player.body : player.body.slice(0, -1));
+  next.forEach((cell, index) => {
+    if (cell && bodies.some(body => body.some(segment => eq(cell, segment)))) dead[index] = true;
+  });
+  return dead;
+}
+
 function tick(r) {
   if(r.status!=='running'||Date.now()<r.begin) return;
   const now=Date.now();
@@ -264,37 +284,37 @@ function tick(r) {
     const [x,y]=dirs[p.dir];
     return {x:p.body[0].x+x,y:p.body[0].y+y};
   });
-  // A shield steers away from solid terrain. Reserve the other player's next cell.
+  let dead=collisions(r,n);
+  // Spend a shield on any collision. Recheck both snakes after each deflection.
   for(const [i,p] of r.players.entries()){
-    if(!p.shield||!n[i])continue;
-    const selfHit=p.body.slice(0,p.body.length-(p.grow>0||(r.food&&eq(n[i],r.food))?0:1)).some(c=>eq(c,n[i]));
-    if(isOpen(r,n[i])&&!selfHit)continue;
+    if(!p.shield||!dead[i])continue;
     p.shield=false;p.turns=[];p.applied=p.seq;
     const h=p.body[0], [dx,dy]=dirs[p.dir];
-    let best=0;
+    let best=0, turn=null;
     for(const [dir,[x,y]] of Object.entries(dirs)){
       if(x*dx+y*dy!==0)continue;
+      const next={x:h.x+x,y:h.y+y};
+      const trial=n.slice();trial[i]=next;
+      if(collisions(r,trial)[i])continue;
       let distance=0;
       for(let j=1;j<=4;j++){
         const c={x:h.x+j*x,y:h.y+j*y};
-        if(!isOpen(r,c)||r.players.some(q=>q.body.some((b,k)=>
-           eq(b,c) && !(q===p && k===q.body.length-1 && !p.grow)))||
+        if(!isOpen(r,c)||(j>1&&r.players.some(q=>q.body.some(b=>eq(b,c))))||
            (n[1-i]&&eq(n[1-i],c))||r.items.some(it=>it.kind==='bomb'&&eq(it.cell,c)))break;
         distance++;
       }
-      if(distance>best){best=distance;p.dir=dir;n[i]={x:h.x+x,y:h.y+y};}
+      if(distance>best){best=distance;turn={dir,next};}
     }
-    if(!best)n[i]=null;
+    if(turn)p.dir=turn.dir;
+    n[i]=turn?.next??null;
+    dead=collisions(r,n);
   }
   const eat=n.map(c=>c&&r.food&&eq(c,r.food));
-  const dead=n.map((c,i)=>!!c&&!isOpen(r,c));
-  if(n[0]&&n[1]&&(eq(n[0],n[1]) || (eq(n[0],r.players[1].body[0])&&eq(n[1],r.players[0].body[0])))) dead.fill(true);
-  n.forEach((c,i)=>r.players.forEach((p,j)=>{
-    if(!c||!p.body.length)return;
-    if(p.body.slice(0,p.body.length-(!n[j]||eat[j]||p.grow>0?0:1)).some(b=>eq(b,c))) dead[i]=true;
-  }));
   for(let i=0;i<2;i++) if(!dead[i]&&n[i]&&r.players[i].body.length) for(const item of r.items) if(eq(n[i],item.cell)) {
-    if(item.kind==='apple') {r.players[i].grow+=3;}
+    if(item.kind==='apple') {
+      r.players[i].grow+=goldenAppleCells;
+      r.players[i].score+=goldenAppleCells*pointsPerCell;
+    }
     if(item.kind==='shield'){r.players[i].shield=true;r.players[i].shieldUntil=now+12000;}
     if(item.kind==='bomb') {
       if(r.players[i].shield) r.players[i].shield=false;
@@ -310,7 +330,7 @@ function tick(r) {
   r.players.forEach((p,i)=>{
     if(!p.body.length||!n[i])return;
     p.body.unshift(n[i]);
-    if(eat[i]) p.score+=10;
+    if(eat[i]) p.score+=pointsPerCell;
     else if(p.grow>0)p.grow--;else p.body.pop();
   });
   if(eat.some(Boolean)) {r.food=food(r);if(!r.food) {if(r.items.length){r.food=r.items.pop().cell}else if(r.kind==='solo')finish(r,{reason:'board-full',winner:0,lengths:[r.players[0].body.length]});else finishByLength(r,r.players.map(p=>p.body.length||p.deathLength),'board-full')}}

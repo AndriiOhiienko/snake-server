@@ -55,6 +55,40 @@ test('score condition ends once, after a legitimate apple pickup', () => {
   assert.equal(room.rev, revision);
 });
 
+test('golden apple gives three cells and thirty points towards a score win', () => {
+  const env = harness();
+  const room = fixedRoom(env, {endCondition:'score', targetScore:30});
+  room.food = cell(0,0);
+  room.items.push({cell:cell(10,4), kind:'apple', expires:env.now()+1000});
+  env.tick(room);
+  assert.equal(room.players[0].score,30);
+  assert.equal(room.players[0].body.length,5);
+  assert.equal(room.players[0].grow,2);
+  assert.equal(room.result.reason,'score');
+  assert.equal(room.result.winner,0);
+});
+
+for (const [label, body, dir] of [
+  ['head-on', [cell(11,4),cell(12,4),cell(13,4),cell(14,4)], 'LEFT'],
+  ['opponent body', [cell(10,2),cell(10,3),cell(10,4),cell(10,5)], 'UP']
+]) {
+  test(`shield is spent to avoid a collision with the ${label}`, () => {
+    const env = harness();
+    const room = fixedRoom(env, {mode:'classic'});
+    const [host, rival] = room.players;
+    room.food = cell(0,0);
+    rival.body = body;
+    rival.dir = dir;
+    host.shield = true;
+    host.shieldUntil = env.now()+1000;
+    env.tick(room);
+    assert.equal(room.status,'running');
+    assert.equal(host.shield,false);
+    assert.equal(host.body.length,4);
+    assert.notEqual(host.dir,'RIGHT');
+  });
+}
+
 test('timed condition stays frozen on pause and includes the resume hold', () => {
   const env = harness();
   const room = fixedRoom(env, {endCondition:'time', timeLimitSeconds:30});

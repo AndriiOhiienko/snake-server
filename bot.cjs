@@ -29,10 +29,12 @@ function chooseBotDirection(room, bot, dirs, isOpen, spawned, random = Math.rand
   const actualNext = rivalMoves ? advance(rivalHead, dirs[queuedDirection ?? rival.dir]) : null;
   const head = bot.body[0];
   const key = cell => cell.y * width + cell.x;
+  const isApple = cell => sameCell(cell, room.food) ||
+    room.items.some(item => item.kind === 'apple' && sameCell(cell, item.cell));
   const hitsRival = (cell, next) => {
     if (!rivalHead) return false;
     if (sameCell(cell, next) || (sameCell(cell, rivalHead) && sameCell(next, head))) return true;
-    const tailLeaves = next && !rival.grow && !sameCell(next, room.food);
+    const tailLeaves = next && !rival.grow && !isApple(next);
     const retained = rival.body.length - (tailLeaves ? 1 : 0);
     for (let i = 0; i < retained; i++) if (sameCell(cell, rival.body[i])) return true;
     return false;
@@ -82,7 +84,7 @@ function chooseBotDirection(room, bot, dirs, isOpen, spawned, random = Math.rand
     const cell = advance(head, delta);
     const index = key(cell);
     if (!isOpen(room, cell) || ownBody.has(index) ||
-        (sameCell(cell, room.food) && sameCell(cell, ownTail))) continue;
+        (sameCell(cell, ownTail) && isApple(cell))) continue;
     const distance = distances[index];
     candidates.push({ direction, delta, cell, distance, visibleSafe: !hitsRival(cell, visibleNext),
       area: distance < 0 ? flood(index, fallbackDistances) : 0 });
