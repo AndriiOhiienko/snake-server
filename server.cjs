@@ -178,12 +178,31 @@ function tick(r) {
     const [x,y]=dirs[p.dir];
     return {x:p.body[0].x+x,y:p.body[0].y+y};
   });
+  // A shield steers away from solid terrain. Reserve the other player's next cell.
+  for(const [i,p] of r.players.entries()){
+    if(!p.shield||!n[i]||isOpen(r,n[i]))continue;
+    p.shield=false;p.turns=[];p.applied=p.seq;
+    const h=p.body[0], [dx,dy]=dirs[p.dir];
+    let best=0;
+    for(const [dir,[x,y]] of Object.entries(dirs)){
+      if(x*dx+y*dy!==0)continue;
+      let distance=0;
+      for(let j=1;j<=4;j++){
+        const c={x:h.x+j*x,y:h.y+j*y};
+        if(!isOpen(r,c)||r.players.some(q=>q.body.some(b=>eq(b,c)))||
+           (n[1-i]&&eq(n[1-i],c))||r.items.some(it=>it.kind==='bomb'&&eq(it.cell,c)))break;
+        distance++;
+      }
+      if(distance>best){best=distance;p.dir=dir;n[i]={x:h.x+x,y:h.y+y};}
+    }
+    if(!best)n[i]=null;
+  }
   const eat=n.map(c=>c&&r.food&&eq(c,r.food));
   const dead=n.map((c,i)=>!!c&&!isOpen(r,c));
   if(n[0]&&n[1]&&(eq(n[0],n[1]) || (eq(n[0],r.players[1].body[0])&&eq(n[1],r.players[0].body[0])))) dead.fill(true);
   n.forEach((c,i)=>r.players.forEach((p,j)=>{
     if(!c||!p.body.length)return;
-    if(p.body.slice(0,p.body.length-(eat[j]?0:1)).some(b=>eq(b,c))) dead[i]=true;
+    if(p.body.slice(0,p.body.length-(!n[j]||eat[j]||p.grow>0?0:1)).some(b=>eq(b,c))) dead[i]=true;
   }));
   for(let i=0;i<2;i++) if(!dead[i]&&n[i]&&r.players[i].body.length) for(const item of r.items) if(eq(n[i],item.cell)) {
     if(item.kind==='apple') {r.players[i].grow+=3;}
