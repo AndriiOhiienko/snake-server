@@ -32,11 +32,12 @@ function spawnPair() {
 }
 function reset(r) {
   r.round++;
+  r.step=0;
   r.begin=Date.now()+950;
   const pair=r.players.length===2?spawnPair():null;
   r.players.forEach((p,i)=>{
     p.body=pair?pair.bodies[i]:[];
-    p.dir=pair?pair.directions[i]:'RIGHT'; p.turns=[]; p.score=0;
+    p.dir=pair?pair.directions[i]:'RIGHT'; p.turns=[]; p.score=0; p.applied=p.seq;
   });
   r.food=food(r); r.status=r.players.length===2?'running':'waiting';
 }
@@ -49,8 +50,10 @@ function remove(r) {
 }
 function tick(r) {
   if(r.status!=='running'||Date.now()<r.begin) return;
+  r.step++;
   const n=r.players.map(p=>{
-    p.dir=p.turns.shift()??p.dir;
+    const turn=p.turns.shift();
+    if(turn){p.dir=turn.direction;p.applied=turn.seq}
     const [x,y]=dirs[p.dir];
     return {x:p.body[0].x+x,y:p.body[0].y+y};
   });
@@ -71,6 +74,7 @@ function tick(r) {
 function snapshot(r,p) {
   return {type:'state',code:r.code,you:r.players.indexOf(p),status:r.status,food:r.food,
     stream:true,rev:r.rev,round:r.round,canPause:r.players.length===2&&r.players.every(q=>q.pause),
+    step:r.step,applied:p.applied,hold:Math.max(0,r.begin-Date.now()),
     players:r.players.map(q=>({body:q.body,score:q.score}))};
 }
 function pushState(r,p) {
@@ -114,22 +118,33 @@ function action(m) {
   if(m.type==='leave') {remove(r);return {type:'ended'}}
   if(m.type==='ping') return {type:'pong'};
   if(m.round!=null && m.round!==r.round) return snapshot(r,p);
+  if(m.type==='turn' && r.status==='running' && Object.hasOwn(dirs,m.direction)) {
+    // Include a preceding unacknowledged turn when two commands cross in flight.
+    const inputs=[m.prior,m];
+    for(const input of inputs){
+      if(!input || !Object.hasOwn(dirs,input.direction)) continue;
+      if(input!==m && !(Number.isSafeInteger(input.seq)&&input.seq===m.seq-1)) continue;
+      if(Number.isSafeInteger(input.seq)){
+        if(input.seq<=p.seq)continue;
+        p.seq=input.seq;
+      }
+      const [x,y]=dirs[input.direction],[a,b]=dirs[p.turns.at(-1)?.direction??p.dir];
+      if(p.turns.length<2 && x*a+y*b===0) p.turns.push({direction:input.direction,seq:p.seq});
+    }
+    return snapshot(r,p);
+  }
   if(Number.isSafeInteger(m.seq)) {
     if(m.seq<=p.seq) return snapshot(r,p);
     p.seq=m.seq;
   }
-  if(m.type==='turn' && r.status==='running' && Object.hasOwn(dirs,m.direction)) {
-    const [x,y]=dirs[m.direction],[a,b]=dirs[p.turns.at(-1)??p.dir];
-    if(p.turns.length<2 && x*a+y*b===0) p.turns.push(m.direction);
-  }
   if(m.type==='restart' && r.status==='finished') {reset(r);publish(r)}
   if(m.type==='pause' && r.status==='running' && r.players.every(q=>q.pause)) {
     r.status='paused';
-    for(const q of r.players) q.turns=[];
+    for(const q of r.players) {q.turns=[];q.applied=q.seq;}
     publish(r);
   }
   if(m.type==='resume' && r.status==='paused') {
-    r.status='running';r.begin=Date.now()+450;publish(r);
+    r.status='running';r.begin=Date.now()+450;r.step=0;publish(r);
   }
   return snapshot(r,p);
 }
@@ -141,7 +156,7 @@ setInterval(()=>{
 },100);
 const server=http.createServer((req,res)=>{
   const reply=(obj,status=200)=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});res.end(JSON.stringify(obj))};
-  if(req.method==='GET' && req.url==='/') return reply({game:'Snake',status:'online',protocol:2});
+  if(req.method==='GET' && req.url==='/') return reply({game:'Snake',status:'online',protocol:3,region:process.env.RENDER_REGION});
   if(req.method!=='POST' || req.url!=='/game') return reply({type:'error',message:'Not found'},404);
   let body='';req.setEncoding('utf8');
   req.on('data',d=>{body+=d;if(body.length>2048) req.destroy()});
