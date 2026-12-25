@@ -1,3 +1,5 @@
+const { portalExit } = require('./portals.cjs');
+
 const difficulties = {
   easy: { detour: 8, turnDelay: 0.25, surpriseMiss: 0.40 },
   medium: { detour: 4, turnDelay: 0.10, surpriseMiss: 0.20 },
@@ -24,9 +26,11 @@ function chooseBotDirection(room, bot, dirs, isOpen, spawned, random = Math.rand
   const rival = room.players.find(player => player !== bot);
   const rivalHead = rival?.body[0];
   const rivalMoves = rivalHead && !spawned.has(rival);
-  const visibleNext = rivalMoves ? advance(rivalHead, dirs[rival.dir]) : null;
+  const portals = room.portals ?? [];
+  const move = (cell, delta) => portalExit(portals, advance(cell, delta));
+  const visibleNext = rivalMoves ? move(rivalHead, dirs[rival.dir]) : null;
   const queuedDirection = rival?.turns[0]?.direction;
-  const actualNext = rivalMoves ? advance(rivalHead, dirs[queuedDirection ?? rival.dir]) : null;
+  const actualNext = rivalMoves ? move(rivalHead, dirs[queuedDirection ?? rival.dir]) : null;
   const head = bot.body[0];
   const key = cell => cell.y * width + cell.x;
   const isApple = cell => sameCell(cell, room.food) ||
@@ -53,8 +57,22 @@ function chooseBotDirection(room, bot, dirs, isOpen, spawned, random = Math.rand
   for (const item of room.items) if (item.kind === 'bomb') walkable[key(item.cell)] = 1;
 
   const queue = new Int16Array(walkable.length);
+  const moves = Object.values(dirs);
+  const outgoing = portals.length ? Array.from(walkable,()=>[]) : null;
+  const incoming = portals.length ? Array.from(walkable,()=>[]) : null;
+  if(outgoing && incoming) for(let y=0;y<height;y++)for(let x=0;x<width;x++){
+    const from={x,y}, index=key(from);
+    if(walkable[index])continue;
+    for(const delta of moves){
+      const entry=advance(from,delta);
+      if(!isOpen(room,entry)||walkable[key(entry)])continue;
+      const to=key(portalExit(portals,entry));
+      if(walkable[to])continue;
+      outgoing[index].push(to);incoming[to].push(index);
+    }
+  }
   const offsets = [-1, 1, -width, width];
-  function flood(start, distances) {
+  function flood(start, distances, edges) {
     if (walkable[start]) return 0;
     distances.fill(-1);
     queue[0] = start;
@@ -62,6 +80,13 @@ function chooseBotDirection(room, bot, dirs, isOpen, spawned, random = Math.rand
     let tail = 1;
     for (let front = 0; front < tail; front++) {
       const current = queue[front];
+      if(edges){
+        for(const next of edges[current])if(distances[next]<0){
+          distances[next]=distances[current]+1;
+          queue[tail++]=next;
+        }
+        continue;
+      }
       const x = current % width;
       for (const offset of offsets) {
         if ((offset === -1 && x === 0) || (offset === 1 && x === width - 1)) continue;
@@ -75,23 +100,25 @@ function chooseBotDirection(room, bot, dirs, isOpen, spawned, random = Math.rand
   }
 
   const distances = new Int16Array(walkable.length).fill(-1);
-  if (room.food) flood(key(room.food), distances);
+  if (room.food) flood(key(room.food), distances, incoming);
   const fallbackDistances = new Int16Array(walkable.length);
   const [dx, dy] = dirs[bot.dir];
   const candidates = [];
   for (const [direction, delta] of Object.entries(dirs)) {
     if (delta[0] * dx + delta[1] * dy < 0) continue;
-    const cell = advance(head, delta);
+    const entry = advance(head, delta);
+    const cell = portalExit(portals,entry);
     const index = key(cell);
-    if (!isOpen(room, cell) || ownBody.has(index) ||
+    if (!isOpen(room, entry) || ownBody.has(key(entry)) || ownBody.has(index) ||
         (sameCell(cell, ownTail) && isApple(cell))) continue;
     const distance = distances[index];
-    candidates.push({ direction, delta, cell, distance, visibleSafe: !hitsRival(cell, visibleNext),
-      area: distance < 0 ? flood(index, fallbackDistances) : 0 });
+    candidates.push({ direction, delta, cell, entry, distance,
+      visibleSafe: !hitsRival(cell, visibleNext)&&!hitsRival(entry, visibleNext),
+      area: distance < 0 ? flood(index, fallbackDistances, outgoing) : 0 });
   }
 
   const observedSafe = candidates.filter(option => option.visibleSafe);
-  const actualSafe = candidates.filter(option => !hitsRival(option.cell, actualNext));
+  const actualSafe = candidates.filter(option => !hitsRival(option.cell, actualNext)&&!hitsRival(option.entry, actualNext));
   const rivalDirection = queuedDirection ?? rival?.dir;
   const suddenTurn = rivalMoves && rivalDirection !== rival.dir;
 
@@ -100,8 +127,8 @@ function chooseBotDirection(room, bot, dirs, isOpen, spawned, random = Math.rand
     let theirs = rivalHead;
     const trail = [];
     for (let step = 1; step * speed < 1000; step++) {
-      const next = advance(ours, option.delta);
-      const otherNext = advance(theirs, dirs[otherDirection]);
+      const next = move(ours, option.delta);
+      const otherNext = move(theirs, dirs[otherDirection]);
       if (!isOpen(room, next) || !isOpen(room, otherNext)) break;
       if (sameCell(next, otherNext) || (sameCell(next, theirs) && sameCell(otherNext, ours)) ||
           trail.some((cell, index) => step - index - 1 < rival.body.length && sameCell(next, cell))) return step;
@@ -132,7 +159,7 @@ function chooseBotDirection(room, bot, dirs, isOpen, spawned, random = Math.rand
   brain.delayed = false;
   if (choice && forward && choice !== forward && actualSafe.includes(forward) && !justDelayed && settings.turnDelay > 0 &&
       (brain.tick - brain.lastTurn) * speed < 1000) {
-    const later = advance(forward.cell, choice.delta);
+    const later = move(forward.cell, choice.delta);
     if (isOpen(room, later) && !walkable[key(later)] && random() < settings.turnDelay) {
       brain.delayed = true;
       choice = forward;

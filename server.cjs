@@ -2,6 +2,7 @@ const http = require('node:http');
 const {randomUUID,randomInt} = require('node:crypto');
 const {createLadder, LadderError} = require('./ladder.cjs');
 const {chooseBotDirection, normalizeBotDifficulty} = require('./bot.cjs');
+const {portalPair,isPortal,portalExit} = require('./portals.cjs');
 const ladder = createLadder({
   path:process.env.SNAKE_LADDER_DB,
   url:process.env.TURSO_DATABASE_URL,
@@ -31,13 +32,13 @@ function isOpen(r,c) {
   return true;
 }
 function occupied(r,c,ignore=[]) {
-  return r.players.some(p=>!ignore.includes(p)&&p.body.some(b=>eq(b,c))) ||
+  return isPortal(r.portals??[],c) || r.players.some(p=>!ignore.includes(p)&&p.body.some(b=>eq(b,c))) ||
     (r.items||[]).some(i=>eq(i.cell,c)) || (r.food&&eq(r.food,c));
 }
 function food(r) {
   const cells=[];
   for(let y=0;y<r.rules.height;y++) for(let x=0;x<r.rules.width;x++) {
-    const c={x,y}; if(isOpen(r,c)&&!r.items.some(i=>eq(i.cell,c))&&!r.players.some(p=>p.body.some(b=>eq(b,c)))) cells.push(c);
+    const c={x,y}; if(isOpen(r,c)&&!occupied(r,c)) cells.push(c);
   }
   return cells.length?cells[randomInt(cells.length)]:null;
 }
@@ -51,7 +52,7 @@ function normalizeRules(raw={}) {
   r.speed=Math.max(60,Math.min(250,Number(r.speed)||100));
   r.width=[18,24,30].includes(Number(r.width))?Number(r.width):18;
   r.height=({18:22,24:28,30:36})[r.width];
-  r.shape=['rectangle','clipped','island'].includes(r.shape)?r.shape:'rectangle';
+  r.shape=['rectangle','clipped','island','portals'].includes(r.shape)?r.shape:'rectangle';
   r.bonuses=!!r.bonuses; r.traps=!!r.traps;
   r.itemMin=Math.max(5,Math.min(60,Math.round(Number(r.itemMin)||15)));
   r.itemMax=Math.max(r.itemMin,Math.min(90,Math.round(Number(r.itemMax)||25)));
@@ -71,12 +72,12 @@ function spawnPair(r) {
       {x:head.x-dx,y:head.y-dy},
       {x:head.x-dx-side[0],y:head.y-dy-side[1]},
       {x:head.x-dx-2*side[0],y:head.y-dy-2*side[1]}];
-    if(!body.every(c=>isOpen(r,c)&&c.x>=margin&&c.x<W-margin&&c.y>=margin&&c.y<H-margin)) continue;
+    if(!body.every(c=>isOpen(r,c)&&!isPortal(r.portals??[],c)&&c.x>=margin&&c.x<W-margin&&c.y>=margin&&c.y<H-margin)) continue;
     const mirror=c=>({x:W-1-c.x,y:H-1-c.y});
     const other=body.map(mirror);
     if(!body.every(a=>other.every(b=>Math.abs(a.x-b.x)+Math.abs(a.y-b.y)>=4))) continue;
     const path=Array.from({length:margin},(_,i)=>({x:head.x+(i+1)*dx,y:head.y+(i+1)*dy}));
-    if(path.some(c=>!isOpen(r,c)||other.some(b=>eq(c,b))||path.some(b=>eq(c,mirror(b))))) continue;
+    if(path.some(c=>!isOpen(r,c)||isPortal(r.portals??[],c)||other.some(b=>eq(c,b))||path.some(b=>eq(c,mirror(b))))) continue;
     return {bodies:[body,other],directions:[dirName,opposite[dirName]]};
   }
   throw new Error('Не удалось подобрать безопасную стартовую позицию');
@@ -93,13 +94,16 @@ function areaClear(r,head,ignore,otherItems=r.items||[]) {
 function safePath(r,head,dir,ignore) {
   const [dx,dy]=dirs[dir];
   const opponent=r.players.find(p=>!ignore.includes(p)&&p.body.length);
+  const portals=r.portals??[];
+  let approaching=opponent?.body[0];
   for(let step=1;step<=3;step++){
     const c={x:head.x+dx*step,y:head.y+dy*step};
-    if(!isOpen(r,c)||r.players.some(p=>!ignore.includes(p)&&p.body.some(b=>eq(b,c))))return false;
+    if(!isOpen(r,c)||isPortal(portals,c)||r.players.some(p=>!ignore.includes(p)&&p.body.some(b=>eq(b,c))))return false;
     if(r.food&&eq(r.food,c)||(r.items||[]).some(i=>eq(i.cell,c)))return false;
     if(opponent){
-      const [ox,oy]=dirs[opponent.dir],moving={x:opponent.body[0].x+ox*step,y:opponent.body[0].y+oy*step};
-      for(let j=0;j<=3;j++)if(eq(moving,{x:head.x+dx*j,y:head.y+dy*j}))return false;
+      const [ox,oy]=dirs[opponent.dir];
+      approaching=portalExit(portals,{x:approaching.x+ox,y:approaching.y+oy});
+      for(let j=0;j<=3;j++)if(eq(approaching,{x:head.x+dx*j,y:head.y+dy*j}))return false;
     }
   }
   return true;
@@ -184,7 +188,10 @@ function findRespawnPair(r) {
   return null;
 }
 function reset(r) {
+  r.portals=portalPair(r.rules);
+  r.reconnect=null;
   r.round++;
+  r.inputEpoch=0;
   r.matchId=randomUUID();
   r.step=0;
   r.begin=Date.now()+950;
@@ -199,7 +206,7 @@ function reset(r) {
     p.grow=0; p.respawnsAt=0; p.spawnPreview=null; p.shield=false; p.deathLength=0;
     if(p.bot)p.brain=null;
   });
-  r.food=food(r); r.status=r.players.length===2||r.kind==='solo'?'running':'waiting'; r.result=null;
+  r.food=null;r.food=food(r); r.status=r.players.length===2||r.kind==='solo'?'running':'waiting'; r.result=null;
   r.players.forEach(p=>p.ready=!!p.bot);
 }
 function remove(r) {
@@ -210,6 +217,64 @@ function remove(r) {
     p.stream?.end('data: '+JSON.stringify({type:'ended',message:'Комната закрыта'})+'\n\n');
   }
 }
+const heartbeatTimeout = 6000;
+const liveHeartbeatTimeout = 2600;
+const reconnectWindow = 15000;
+const canReconnect = r => r.kind==='online'&&r.players.length===2&&r.players.every(p=>p.reconnects);
+const disconnected = (r, now) => r.players.map(p=>p.streamClosed||now-p.seen>liveHeartbeatTimeout);
+
+function resumeRound(r, pausedAt, now) {
+  const shift=now-Math.max(pausedAt,r.begin)+450;
+  if(r.endsAt)r.endsAt+=shift;
+  for(const p of r.players)if(p.respawnsAt)p.respawnsAt+=shift;
+  for(const item of r.items)item.expires+=shift;
+  for(const p of r.players)if(p.shield)p.shieldUntil+=shift;
+  r.nextItem+=shift;r.status='running';r.begin=now+450;r.nextTick=r.begin+r.rules.speed;r.step=0;
+}
+
+function endDisconnectedRound(r, missing) {
+  r.reconnect=null;
+  const winner=missing[0]===missing[1]?null:missing[0]?1:0;
+  if(winner===null){
+    r.status='finished';
+    r.result={reason:'disconnect',winner,lengths:r.players.map(p=>p.body.length)};
+  }else finish(r,{reason:'disconnect',winner,lengths:r.players.map(p=>p.body.length)});
+  publish(r);
+}
+
+function maintainRoom(r, now) {
+  if(r.reconnect){
+    const missing=disconnected(r,now);
+    if(now>=r.reconnect.until){
+      endDisconnectedRound(r,missing);
+    }else if(!missing.some(Boolean)){
+      const {from,at}=r.reconnect;
+      r.reconnect=null;
+      if(from==='running') resumeRound(r,at,now);
+      else r.status='paused';
+      publish(r);
+    }else{
+      const seconds=Math.ceil((r.reconnect.until-now)/1000);
+      if(seconds!==r.reconnect.seconds){r.reconnect.seconds=seconds;publish(r);}
+    }
+    return;
+  }
+  if(canReconnect(r)&&['running','paused'].includes(r.status)){
+    if(disconnected(r,now).some(Boolean)){
+      r.reconnect={from:r.status,at:now,until:now+reconnectWindow,seconds:reconnectWindow/1000};
+      r.status='reconnecting';
+      r.inputEpoch=(r.inputEpoch??0)+1;
+      for(const p of r.players){p.turns=[];p.applied=p.seq;}
+      publish(r);
+      return;
+    }
+  }
+  if(!r.players.some(p=>!p.bot&&now-p.seen>heartbeatTimeout)){tick(r);return;}
+  if(r.result?.reason==='disconnect'&&r.players.some(p=>now-p.seen<=heartbeatTimeout)){
+    // Let the remaining player read the result, even if the other client never returns.
+    return;
+  }else remove(r);
+}
 const pointsPerCell = 10;
 const goldenAppleCells = 3;
 
@@ -218,14 +283,14 @@ function keepsTail(r, player, next) {
     r.items.some(item => item.kind === 'apple' && eq(next, item.cell));
 }
 
-function collisions(r, next) {
+function collisions(r, next, entries=next) {
   const dead = next.map(cell => !!cell && !isOpen(r, cell));
   if (next[0] && next[1] && (eq(next[0], next[1]) ||
       (eq(next[0], r.players[1].body[0]) && eq(next[1], r.players[0].body[0])))) dead.fill(true);
   const bodies = r.players.map((player, index) =>
     keepsTail(r, player, next[index]) ? player.body : player.body.slice(0, -1));
   next.forEach((cell, index) => {
-    if (cell && bodies.some(body => body.some(segment => eq(cell, segment)))) dead[index] = true;
+    if (cell && bodies.some(body => body.some(segment => eq(cell, segment)||eq(entries[index],segment)))) dead[index] = true;
   });
   return dead;
 }
@@ -282,14 +347,15 @@ function tick(r) {
     if(direction!==bot.dir)bot.turns.push({direction,seq:++bot.seq});
   }
   r.step++;
-  const n=r.players.map(p=>{
+  const entries=r.players.map(p=>{
     if(!p.body.length||spawned.has(p))return null;
     const turn=p.turns.shift();
     if(turn){p.dir=turn.direction;p.applied=turn.seq}
     const [x,y]=dirs[p.dir];
     return {x:p.body[0].x+x,y:p.body[0].y+y};
   });
-  let dead=collisions(r,n);
+  const n=entries.map(cell=>cell&&portalExit(r.portals??[],cell));
+  let dead=collisions(r,n,entries);
   // Spend a shield on any collision. Recheck both snakes after each deflection.
   for(const [i,p] of r.players.entries()){
     if(!p.shield||!dead[i])continue;
@@ -298,21 +364,23 @@ function tick(r) {
     let best=0, turn=null;
     for(const [dir,[x,y]] of Object.entries(dirs)){
       if(x*dx+y*dy!==0)continue;
-      const next={x:h.x+x,y:h.y+y};
+      const entry={x:h.x+x,y:h.y+y},next=portalExit(r.portals??[],entry);
       const trial=n.slice();trial[i]=next;
-      if(collisions(r,trial)[i])continue;
-      let distance=0;
-      for(let j=1;j<=4;j++){
-        const c={x:h.x+j*x,y:h.y+j*y};
+      const trialEntries=entries.slice();trialEntries[i]=entry;
+      if(collisions(r,trial,trialEntries)[i])continue;
+      let distance=1;
+      for(let j=1;j<=3;j++){
+        const c={x:next.x+j*x,y:next.y+j*y};
         if(!isOpen(r,c)||(j>1&&r.players.some(q=>q.body.some(b=>eq(b,c))))||
            (n[1-i]&&eq(n[1-i],c))||r.items.some(it=>it.kind==='bomb'&&eq(it.cell,c)))break;
         distance++;
       }
-      if(distance>best){best=distance;turn={dir,next};}
+      if(distance>best){best=distance;turn={dir,next,entry};}
     }
     if(turn)p.dir=turn.dir;
     n[i]=turn?.next??null;
-    dead=collisions(r,n);
+    entries[i]=turn?.entry??null;
+    dead=collisions(r,n,entries);
   }
   const eat=n.map((c,i)=>!dead[i]&&c&&r.food&&eq(c,r.food));
   for(let i=0;i<2;i++) if(!dead[i]&&n[i]&&r.players[i].body.length) for(const item of r.items) if(eq(n[i],item.cell)) {
@@ -355,16 +423,19 @@ function tick(r) {
   publish(r);
 }
 function snapshot(r,p) {
-  const snapshotNow=r.status==='paused'?(r.pausedAt||Date.now()):Date.now();
+  const snapshotNow=r.reconnect?(r.reconnect.from==='paused'?r.pausedAt:r.reconnect.at):
+    r.status==='paused'?(r.pausedAt||Date.now()):Date.now();
   const modern=r.kind==='solo'||(r.players.length===2&&r.players.every(q=>q.v4));
   return {type:'state',code:r.code,you:r.players.indexOf(p),status:r.status,food:r.food,
-    protocol:modern?4:3,features:{respawn:modern,items:modern,settings:true},rules:r.rules,items:modern?r.items:[],result:r.result,
+    protocol:modern?(r.players.every(q=>q.reconnects||q.bot)?5:4):3,
+    features:{respawn:modern,items:modern,settings:true},rules:r.rules,items:modern?r.items:[],result:r.result,
     stream:true,rev:r.rev,round:r.round,canPause:(r.players.length===2||r.kind==='solo')&&r.players.every(q=>q.pause),
     kind:r.kind,opponent:r.kind==='bot'?'bot':undefined,botDifficulty:r.botDifficulty,ranked:r.ranked||undefined,autoSolo:r.autoSolo||undefined,
+    searching:r.quick&&r.status==='waiting'||undefined,reconnectSeconds:r.reconnect?.seconds,
     remainingMs:r.endsAt?(['waiting','ready'].includes(r.status)?r.rules.timeLimitSeconds*1000:
       Math.max(0,r.endsAt-Math.max(snapshotNow,r.begin))):undefined,
-    step:r.step,applied:p.applied,hold:Math.max(0,r.begin-Date.now()),
-    ready:r.players.map(q=>!!q.ready),players:r.players.map(q=>({body:q.body,score:q.score,skin:q.skin||'emerald',
+    step:r.step,applied:p.applied,inputEpoch:r.inputEpoch??0,hold:Math.max(0,r.begin-Date.now()),
+    ready:r.players.map(q=>!!q.ready),players:r.players.map(q=>({body:q.body,score:q.score,skin:q.skin||'emerald',direction:q.dir,
       respawnMs:Math.max(0,(q.respawnsAt||0)-snapshotNow),respawnBody:r.result?[]:q.spawnPreview?.body||[],
       shield:!!q.shield,shieldMs:q.shield?Math.max(0,q.shieldUntil-snapshotNow):0,deathLength:q.deathLength||0,
       growth:r.autoSolo?q.grow:undefined}))};
@@ -378,17 +449,33 @@ function publish(r) {
   for(const p of r.players) pushState(r,p);
 }
 function subscribe({r,p},res) {
-  p.seen=Date.now();
+  const now=Date.now();
+  if(r.reconnect&&now>=r.reconnect.until)maintainRoom(r,now);
+  p.seen=now;
+  p.streamClosed=false;
   p.stream?.end();
   p.stream=res;
   res.socket.setNoDelay(true);
   res.writeHead(200,{'Content-Type':'text/event-stream; charset=utf-8',
     'Cache-Control':'no-store, no-transform','X-Accel-Buffering':'no'});
-  res.on('close',()=>{if(p.stream===res) p.stream=null});
+  res.on('close',()=>{
+    if(p.stream!==res)return;
+    p.stream=null;
+    p.streamClosed=true;
+  });
   res.on('drain',()=>{if(p.stream===res) pushState(r,p)});
   pushState(r,p);
 }
-function action(m,account=null) {
+function action(m,account=null,searchMatch=false) {
+  if(m.type==='findMatch'){
+    if(!(m.protocol>=5))return {type:'error',message:'Обнови игру, чтобы найти соперника'};
+    const now=Date.now();
+    const room=[...rooms.values()].find(r=>r.quick&&r.status==='waiting'&&
+      r.players.length===1&&!r.players[0].streamClosed&&now-r.players[0].seen<=heartbeatTimeout&&
+      (!account||account.id!==r.players[0].account?.id));
+    if(room)return action({...m,type:'join',code:room.code},account,true);
+    return action({type:'create',protocol:m.protocol,skin:m.skin,pause:true},account,true);
+  }
   if(m.type==='list'){
     const now=Date.now();
     return {type:'lobbies',lobbies:[...rooms.values()].filter(r=>
@@ -406,6 +493,8 @@ function action(m,account=null) {
       if((ranked||kind==='bot')&&!(m.protocol>=4))return {type:'error',message:'Обнови игру для этого режима'};
       let code; do {code=String(randomInt(100000,1000000))} while(rooms.has(code));
       const rules=normalizeRules(ranked&&!autoSolo?{}:m.rules);
+      if(rules.shape==='portals'&&!(m.protocol>=5))
+        return {type:'error',message:'Для арены с порталами обнови игру'};
       if(autoSolo){
         rules.mode='classic';
         rules.endCondition='space';
@@ -413,7 +502,7 @@ function action(m,account=null) {
         const range=[[10,15],[15,25],[20,30]].find(([min,max])=>min===rules.itemMin&&max===rules.itemMax);
         [rules.itemMin,rules.itemMax]=range??[15,25];
       }
-      r={code,kind,ranked,autoSolo,public:kind==='online'&&m.public===true,
+      r={code,kind,ranked,autoSolo,quick:searchMatch,public:kind==='online'&&m.public===true,
         players:[],rev:0,round:0,rules,items:[],v4:m.protocol>=4};
       if(kind==='bot')r.botDifficulty=normalizeBotDifficulty(ranked?null:m.botDifficulty);
       rooms.set(code,r);
@@ -423,10 +512,14 @@ function action(m,account=null) {
         return {type:'error',message:'Комната не найдена или занята'};
       if(r.ranked&&(!account||!(m.protocol>=4)||r.players[0].account.id===account.id))
         return {type:'error',message:'Для рейтингового матча нужны два разных аккаунта и обновлённая игра'};
+      if(r.quick&&!searchMatch)return {type:'error',message:'Эта комната доступна через поиск соперника'};
+      if(r.rules.shape==='portals'&&!(m.protocol>=5))
+        return {type:'error',message:'Для арены с порталами обнови игру'};
     }
     const skins=['emerald','ocean','sunset','violet'];
     const p={token:randomUUID(),seen:Date.now(),pause:m.pause===true,seq:0,skin:skins.includes(m.skin)?m.skin:'emerald'};
     p.v4=m.protocol>=4;
+    p.reconnects=m.protocol>=5;
     if(account)p.account=account;
     r.players.push(p);sessions.set(p.token,{r,p});
     if(r.kind==='bot')r.players.push({bot:true,v4:true,pause:true,seq:0,skin:p.skin==='ocean'?'violet':'ocean'});
@@ -438,12 +531,18 @@ function action(m,account=null) {
   }
   const session=sessions.get(m.token);
   if(!session) return {type:'ended',message:'Комната закрыта'};
-  const {r,p}=session;p.seen=Date.now();
+  const {r,p}=session;
+  const now=Date.now();
+  if(r.reconnect&&now>=r.reconnect.until)maintainRoom(r,now);
+  p.seen=now;
+  p.streamClosed=false;
   // An ordinary solo run only counts if the client is still exchanging messages after it ends.
   if(r.autoSolo && r.status==='finished')saveRankedResult(r);
   if(m.type==='leave') {remove(r);return {type:'ended'}}
   if(m.type==='configure' && !r.ranked && r.players[0]===p && r.players.length===1 && r.status==='waiting') {
-    r.rules=normalizeRules(m.rules);reset(r);publish(r);return snapshot(r,p);
+    const rules=normalizeRules(m.rules);
+    if(rules.shape==='portals'&&!p.reconnects)return {type:'error',message:'Для арены с порталами обнови игру'};
+    r.rules=rules;reset(r);publish(r);return snapshot(r,p);
   }
   if(m.type==='ready' && r.players.length===2 && r.status==='ready' && p.v4) {
     p.ready=true;
@@ -454,6 +553,7 @@ function action(m,account=null) {
   }
   if(m.type==='ping') return {type:'pong'};
   if(m.round!=null && m.round!==r.round) return snapshot(r,p);
+  if(r.inputEpoch&&m.type!=='poll'&&m.inputEpoch!==r.inputEpoch)return snapshot(r,p);
   if(m.type==='turn' && p.body.length && r.status==='running' && Object.hasOwn(dirs,m.direction)) {
     // Include a preceding unacknowledged turn when two commands cross in flight.
     const inputs=[m.prior,m];
@@ -473,7 +573,12 @@ function action(m,account=null) {
     if(m.seq<=p.seq) return snapshot(r,p);
     p.seq=m.seq;
   }
-  if(m.type==='restart' && r.status==='finished') {reset(r);publish(r)}
+  if(m.type==='endWait'&&r.reconnect){
+    const missing=disconnected(r,Date.now());
+    if(missing[1-r.players.indexOf(p)])endDisconnectedRound(r,missing);
+    return snapshot(r,p);
+  }
+  if(m.type==='restart' && r.status==='finished' && r.result?.reason!=='disconnect') {reset(r);publish(r)}
   if(m.type==='pause' && r.status==='running' && r.players.every(q=>q.pause)) {
     r.status='paused';
     r.pausedAt=Date.now();
@@ -481,24 +586,33 @@ function action(m,account=null) {
     publish(r);
   }
   if(m.type==='resume' && r.status==='paused') {
-    const shift=Date.now()-(r.pausedAt||Date.now())+450;
-    if(r.endsAt)r.endsAt+=shift;
-    for(const q of r.players)if(q.respawnsAt)q.respawnsAt+=shift;
-    for(const item of r.items)item.expires+=shift;
-    for(const p of r.players)if(p.shield)p.shieldUntil+=shift;
-    r.nextItem+=shift;r.status='running';r.begin=Date.now()+450;r.nextTick=r.begin+r.rules.speed;r.step=0;publish(r);
+    resumeRound(r,r.pausedAt||now,now);
+    publish(r);
   }
   return snapshot(r,p);
 }
 setInterval(()=>{
   const now=Date.now();
-  for(const r of rooms.values()) {
-    if(r.players.some(p=>!p.bot&&now-p.seen>6000)) remove(r); else tick(r);
-  }
+  for(const r of rooms.values()) maintainRoom(r,now);
 },20);
 const server=http.createServer((req,res)=>{
   const reply=(obj,status=200)=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});res.end(JSON.stringify(obj))};
-  if(req.method==='GET' && req.url==='/') return reply({game:'Snake',status:'online',release:'1.6.0',revision:process.env.RENDER_GIT_COMMIT,protocol:4,lobbies:true,bot:true,accounts:!!ladder,region:process.env.RENDER_REGION});
+  if(req.method==='GET' && req.url==='/') return reply({game:'Snake',status:'online',release:'1.6.6',revision:process.env.RENDER_GIT_COMMIT,protocol:5,lobbies:true,bot:true,portals:true,quickMatch:true,reconnect:true,invites:true,accounts:!!ladder,region:process.env.RENDER_REGION});
+  const invite=req.method==='GET'&&/^\/invite\/([0-9]{6})$/.exec(req.url);
+  if(invite){
+    const code=invite[1];
+    res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'});
+    return res.end(`<!doctype html><html lang="ru"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Приглашение в Змейку</title>
+<style>body{background:#121c2c;color:#eef4ff;font:18px system-ui;margin:0;padding:24px}
+main{max-width:440px;margin:12vh auto;padding:24px;border:1px solid #405672;border-radius:20px;background:#1a293f}
+a{display:block;color:#9be8bd;margin:20px 0}a:first-of-type{background:#7de5a8;color:#11271e;padding:12px;border-radius:10px;text-align:center;font-weight:700}</style>
+<main><h1>Змейка: Дуэль</h1><p>Код лобби <strong>${code}</strong></p>
+<a href="snakeduel://join/${code}">Открыть в игре</a>
+<a href="https://privetlak.itch.io/snake-duel#download">Скачать игру для Windows или Android</a>
+<p>После скачивания запусти игру. В меню «Играть по сети» можно войти по коду из этой ссылки.</p></main></html>`);
+  }
   if(req.method!=='POST' || req.url!=='/game') return reply({type:'error',message:'Not found'},404);
   let body='';req.setEncoding('utf8');
   req.on('data',d=>{body+=d;if(body.length>2048) req.destroy()});
@@ -530,7 +644,7 @@ const server=http.createServer((req,res)=>{
         return reply({type:'account',account,accountToken:token});
       }
       if(m.type==='stream' && sessions.has(m.token)) return subscribe(sessions.get(m.token),res);
-      const entering=['create','join','createBot','createSolo'].includes(m.type);
+      const entering=['create','join','createBot','createSolo','findMatch'].includes(m.type);
       const account=entering&&m.accountToken?await ladder?.lookupAccount(m.accountToken):null;
       reply(action(m,account));
     } catch(error) {
@@ -543,7 +657,7 @@ setInterval(()=>{
   for(const {p} of sessions.values()) {
     if(p.stream && !p.stream.destroyed && !p.stream.writableNeedDrain) p.stream.write(': ping\n\n');
   }
-},1500);
+},750);
 function listen(){
   server.listen(Number(process.env.PORT||10000),'0.0.0.0',()=>console.log('Snake server ready on '+server.address().port));
 }

@@ -23,7 +23,7 @@ function harness(ladder=null) {
     }
   };
   const api = vm.runInNewContext(readFileSync(file, 'utf8') +
-    '\n;({tick, snapshot, normalizeRules, action, sessions});', context, { filename: file });
+    '\n;({tick, snapshot, normalizeRules, action, sessions, maintainRoom, portalPair});', context, { filename: file });
   return { ...api, now: () => now, forward: ms => { now += ms; } };
 }
 
@@ -192,4 +192,127 @@ test('respawn preview is a four-cell ghost before the new body appears', () => {
   assert.equal(alive.body.length,4);
   assert.equal(alive.respawnBody.length,0);
   assert.equal(alive.respawnMs,0);
+});
+
+test('a portal preserves heading and points and checks collisions on both cells', () => {
+  for (const blocked of [null,'entry','exit']) {
+    const env = harness();
+    const room = fixedRoom(env,{mode:'classic',shape:'portals'});
+    room.portals = env.portalPair(room.rules);
+    const [entry, exit] = room.portals;
+    const [host, rival] = room.players;
+    host.body = [1,0].map(x=>cell(x,entry.y));
+    if (blocked) {
+      const {x,y}=blocked==='entry'?entry:exit;
+      rival.body=[cell(x,y-2),cell(x,y-1),cell(x,y),cell(x,y+1)];
+      rival.dir='UP';
+    }
+
+    env.tick(room);
+
+    if(blocked){
+      assert.equal(room.result.reason,'collision');
+      assert.equal(room.result.winner,1);
+    }else{
+      assert.equal(room.status,'running');
+      assert.equal(host.body[0],exit);
+      assert.equal(host.body[1].x,1);
+      assert.equal(host.score,0);
+      assert.equal(env.snapshot(room,host).players[0].direction,'RIGHT');
+    }
+  }
+});
+
+function connectedMatch(env) {
+  const room=fixedRoom(env,{endCondition:'time',timeLimitSeconds:30});
+  room.endsAt=env.now()+30_000;
+  room.round=1;
+  room.players.forEach((p,i)=>{
+    Object.assign(p,{seen:env.now(),reconnects:true,seq:0});
+    env.sessions.set(i===0?'host':'rival',{r:room,p});
+  });
+  return room;
+}
+
+test('a lost stream freezes the board immediately, and resumed input uses a new epoch', () => {
+  const env = harness();
+  const room = connectedMatch(env);
+  const [host,rival]=room.players;
+  host.shield=true;
+  host.shieldUntil=env.now()+10_000;
+  rival.streamClosed=true;
+
+  env.maintainRoom(room,env.now());
+  const frozen=env.snapshot(room,host);
+  assert.equal(frozen.status,'reconnecting');
+  assert.equal(frozen.reconnectSeconds,15);
+  assert.equal(frozen.step,0);
+  assert.equal(frozen.inputEpoch,1);
+  env.forward(1_500);
+  env.action({type:'poll',token:'host'});
+  env.maintainRoom(room,env.now());
+  assert.equal(env.snapshot(room,host).remainingMs,30_000);
+  assert.equal(env.snapshot(room,host).players[0].shieldMs,10_000);
+  assert.equal(env.snapshot(room,host).reconnectSeconds,14);
+  assert.equal(room.step,0);
+
+  env.action({type:'poll',token:'rival'});
+  env.maintainRoom(room,env.now());
+  const resumed=env.snapshot(room,host);
+  assert.equal(resumed.status,'running');
+  assert.equal(resumed.hold,450);
+  assert.equal(resumed.remainingMs,30_000);
+  assert.equal(resumed.round,frozen.round);
+  assert.equal(room.step,0);
+  env.action({type:'turn',token:'host',round:1,inputEpoch:0,seq:1,direction:'UP'});
+  assert.equal(host.turns.length,0);
+  env.action({type:'turn',token:'host',round:1,inputEpoch:1,seq:2,direction:'UP'});
+  assert.equal(host.turns[0].direction,'UP');
+});
+
+test('the remaining player can finish the match as soon as reconnection begins', () => {
+  const env = harness();
+  const room = connectedMatch(env);
+  room.players[1].streamClosed=true;
+  env.maintainRoom(room,env.now());
+  const result=env.action({type:'endWait',token:'host',round:1,inputEpoch:1,seq:1});
+  assert.equal(result.status,'finished');
+  assert.equal(result.result.reason,'disconnect');
+  assert.equal(result.result.winner,0);
+  assert.equal(env.action({type:'restart',token:'host',round:1,inputEpoch:1,seq:2}).status,'finished');
+});
+
+test('reconnecting during the start countdown does not extend the match timer', () => {
+  const env = harness();
+  const room = connectedMatch(env);
+  room.begin=env.now()+950;
+  room.nextTick=room.begin+room.rules.speed;
+  room.endsAt=room.begin+30_000;
+  room.players[1].streamClosed=true;
+
+  env.maintainRoom(room,env.now());
+  assert.equal(env.snapshot(room,room.players[0]).remainingMs,30_000);
+  env.forward(1500);
+  env.action({type:'poll',token:'rival'});
+  env.maintainRoom(room,env.now());
+
+  const resumed=env.snapshot(room,room.players[0]);
+  assert.equal(resumed.status,'running');
+  assert.equal(resumed.hold,450);
+  assert.equal(resumed.remainingMs,30_000);
+  assert.equal(resumed.step,0);
+});
+
+test('a player returning after the reconnect deadline cannot change the result', () => {
+  const env = harness();
+  const room = connectedMatch(env);
+  room.players[1].streamClosed=true;
+  env.maintainRoom(room,env.now());
+  for (let i=0;i<15;i++) {
+    env.forward(1000);
+    if (i<14) env.action({type:'poll',token:'host'});
+  }
+  const result=env.action({type:'poll',token:'rival'});
+  assert.equal(result.status,'finished');
+  assert.equal(result.result.winner,0);
 });

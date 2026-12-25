@@ -18,6 +18,34 @@ test('new clients: lobbies, bot, and account-backed ranked solo over HTTP',async
   const post=async payload=>(await fetch(root+'/game',{
     method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload)
   })).json();
+  const serverInfo=await (await fetch(root)).json();
+  assert.equal(serverInfo.release,'1.6.6');
+  assert.equal(serverInfo.protocol,5);
+  const cancelled=await post({type:'findMatch',protocol:5});
+  assert.equal(cancelled.searching,true);
+  assert.deepEqual((await post({type:'list'})).lobbies,[]);
+  assert.equal((await post({type:'join',protocol:5,code:cancelled.code})).type,'error');
+  await post({type:'leave',token:cancelled.token});
+  assert.equal((await post({type:'poll',token:cancelled.token})).type,'ended');
+  const host=await post({type:'findMatch',protocol:5,pause:true});
+  const guest=await post({type:'findMatch',protocol:5,pause:true});
+  assert.equal(host.status,'waiting');
+  assert.equal(guest.status,'ready');
+  assert.equal(guest.protocol,5);
+  assert.equal(guest.code,host.code);
+  assert.equal((await post({type:'poll',token:host.token})).status,'ready');
+  await post({type:'leave',token:host.token});
+
+  const portalRoom=await post({type:'create',protocol:5,public:true,rules:{shape:'portals'}});
+  const invitation=await fetch(root+'/invite/'+portalRoom.code);
+  assert.match(invitation.headers.get('content-type'),/^text\/html/);
+  const page=await invitation.text();
+  assert.ok(page.includes('snakeduel://join/'+portalRoom.code));
+  assert.ok(page.includes('https://privetlak.itch.io/snake-duel#download'));
+  assert.equal((await post({type:'join',protocol:4,code:portalRoom.code})).type,'error');
+  assert.equal((await post({type:'join',protocol:5,code:portalRoom.code})).rules.shape,'portals');
+  await post({type:'leave',token:portalRoom.token});
+
   const open=await post({type:'create',protocol:4,public:true,rules:{width:24}});
   const closed=await post({type:'create',protocol:4});
   const bot=await post({type:'createBot',protocol:4,pause:true,public:true});
