@@ -32,8 +32,14 @@ async function run(file) {
   assert.deepEqual((await ladder.list('online')).map(row => [row.rating, row.played]), [[1216, 1], [1184, 1]]);
   assert.deepEqual((await ladder.list('solo')).map(row => [row.bestScore, row.played]), [[40, 2]]);
   assert.deepEqual((await ladder.list('bot')).map(row => [row.username, row.wins]), [['Змей_2', 1]]);
-  now += 8 * 24 * 60 * 60 * 1000;
+  const day = 24 * 60 * 60 * 1000;
+  for (let visit = 0; visit < 2; visit++) {
+    now += 6 * day;
+    assert.deepEqual(await ladder.lookupAccount(otherSession.token), first.account);
+  }
+  now += 7 * day;
   assert.equal(await ladder.lookupAccount(otherSession.token), null);
+  assert.equal(await ladder.lookupAccount(first.token), null);
   ladder.close();
 }
 

@@ -505,6 +505,11 @@ const server=http.createServer((req,res)=>{
   req.on('end',async()=>{
     try {
       const m=JSON.parse(body);
+      if(m.type==='refreshAccount'){
+        const account=await ladder?.lookupAccount(m.accountToken);
+        if(!account)return reply({type:'error',message:'Сессия истекла. Войди снова.'});
+        return reply({type:'accountRefreshed',account});
+      }
       if(m.type==='submitLocalSolo'){
         const account=await ladder?.lookupAccount(m.accountToken);
         if(!account)return reply({type:'error',message:'Войди в аккаунт, чтобы сохранять очки'});

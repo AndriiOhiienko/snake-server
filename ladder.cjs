@@ -106,6 +106,7 @@ function createLadder({ path, url, authToken, clock = Date.now } = {}) {
   const createSession = prepare('INSERT INTO account_sessions VALUES (?, ?, ?)');
   const expireSessions = prepare('DELETE FROM account_sessions WHERE expires_at <= ?');
   const deleteSession = prepare('DELETE FROM account_sessions WHERE digest = ?');
+  const renewSession = prepare('UPDATE account_sessions SET expires_at = ? WHERE digest = ? AND expires_at > ?');
   const getAccount = prepare(`
     SELECT a.id, a.username FROM account_sessions s
     JOIN accounts a ON a.id = s.account_id
@@ -214,8 +215,13 @@ function createLadder({ path, url, authToken, clock = Date.now } = {}) {
     const digest = tokenDigest(token);
     if (!digest) return null;
     await ready;
-    const account = (await getAccount(db, digest, clock())).rows[0];
-    return account ? { id: account.id, username: account.username } : null;
+    return transaction(async tx => {
+      const now = clock();
+      const account = (await getAccount(tx, digest, now)).rows[0];
+      if (!account) return null;
+      await renewSession(tx, now + sessionLifetime, digest, now);
+      return { id: account.id, username: account.username };
+    });
   }
 
   async function logout(token) {
