@@ -46,5 +46,14 @@ test('new clients: lobbies, bot, and account-backed ranked solo over HTTP',async
   assert.equal(solo.kind,'solo');
   assert.equal(solo.players.length,1);
   assert.equal(solo.canPause,true);
+  const soloRules={width:24,shape:'island',speed:140,bonuses:true,itemMin:10,itemMax:15};
+  assert.equal((await post({type:'createSolo',protocol:4,autoSolo:true,rules:soloRules})).type,'error');
+  const ordinary=await post({type:'createSolo',protocol:4,autoSolo:true,pause:true,accountToken:account.accountToken,rules:soloRules});
+  assert.equal(ordinary.autoSolo,true);
+  assert.equal(ordinary.ranked,true);
+  for(const [key,value] of Object.entries(soloRules))assert.equal(ordinary.rules[key],value);
+  assert.equal(ordinary.players[0].body[0].y,10);
+  assert.deepEqual((await post({type:'list'})).lobbies,[]);
+  await post({type:'leave',token:ordinary.token});
   for(const mode of ['solo','online','bot'])assert.deepEqual((await post({type:'leaderboard',mode})).rows,[]);
 });

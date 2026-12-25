@@ -139,7 +139,12 @@ function finishByLength(r,lengths,reason) {
 function finish(r,result) {
   r.status='finished';
   r.result=result;
-  if(!ladder || !r.ranked) return;
+  if(!r.autoSolo) saveRankedResult(r);
+}
+function saveRankedResult(r) {
+  const result=r.result;
+  if(!ladder || !r.ranked || !result || r.savedMatchId===r.matchId) return;
+  r.savedMatchId=r.matchId;
   const accountIds=r.players.filter(p=>!p.bot).map(p=>p.account.id);
   const entry={id:r.matchId,mode:r.kind,accountIds,winner:result.winner,score:r.players[0].score};
   result.saving=true;
@@ -188,7 +193,7 @@ function reset(r) {
   r.items=[]; r.nextItem=Date.now()+randomInt(r.rules.itemMin*1000,r.rules.itemMax*1000+1);
   const pair=r.players.length===2?spawnPair(r):null;
   r.players.forEach((p,i)=>{
-    const x=Math.floor(r.rules.width/2),y=Math.floor(r.rules.height/2);
+    const x=Math.floor(r.rules.width/2),y=Math.floor(r.rules.height/2)-(r.rules.shape==='island'?4:0);
     p.body=pair?pair.bodies[i]:r.kind==='solo'?[0,1,2,3].map(offset=>({x:x-offset,y})):[];
     p.dir=pair?pair.directions[i]:'RIGHT'; p.turns=[]; p.score=0; p.applied=p.seq;
     p.grow=0; p.respawnsAt=0; p.spawnPreview=null; p.shield=false; p.deathLength=0;
@@ -355,13 +360,14 @@ function snapshot(r,p) {
   return {type:'state',code:r.code,you:r.players.indexOf(p),status:r.status,food:r.food,
     protocol:modern?4:3,features:{respawn:modern,items:modern,settings:true},rules:r.rules,items:modern?r.items:[],result:r.result,
     stream:true,rev:r.rev,round:r.round,canPause:(r.players.length===2||r.kind==='solo')&&r.players.every(q=>q.pause),
-    kind:r.kind,opponent:r.kind==='bot'?'bot':undefined,botDifficulty:r.botDifficulty,ranked:r.ranked||undefined,
+    kind:r.kind,opponent:r.kind==='bot'?'bot':undefined,botDifficulty:r.botDifficulty,ranked:r.ranked||undefined,autoSolo:r.autoSolo||undefined,
     remainingMs:r.endsAt?(['waiting','ready'].includes(r.status)?r.rules.timeLimitSeconds*1000:
       Math.max(0,r.endsAt-Math.max(snapshotNow,r.begin))):undefined,
     step:r.step,applied:p.applied,hold:Math.max(0,r.begin-Date.now()),
     ready:r.players.map(q=>!!q.ready),players:r.players.map(q=>({body:q.body,score:q.score,skin:q.skin||'emerald',
       respawnMs:Math.max(0,(q.respawnsAt||0)-snapshotNow),respawnBody:r.result?[]:q.spawnPreview?.body||[],
-      shield:!!q.shield,shieldMs:q.shield?Math.max(0,q.shieldUntil-snapshotNow):0,deathLength:q.deathLength||0}))};
+      shield:!!q.shield,shieldMs:q.shield?Math.max(0,q.shieldUntil-snapshotNow):0,deathLength:q.deathLength||0,
+      growth:r.autoSolo?q.grow:undefined}))};
 }
 function pushState(r,p) {
   if(!p.stream || p.stream.destroyed || p.stream.writableNeedDrain) return;
@@ -395,11 +401,20 @@ function action(m,account=null) {
       if(rooms.size>=200) return {type:'error',message:'Сервер занят'};
       const kind=m.type==='createBot'?'bot':m.type==='createSolo'?'solo':'online';
       const ranked=kind==='solo'||m.ranked===true;
+      const autoSolo=kind==='solo'&&m.autoSolo===true;
       if(ranked&&!account)return {type:'error',message:'Для рейтинга войди в аккаунт'};
       if((ranked||kind==='bot')&&!(m.protocol>=4))return {type:'error',message:'Обнови игру для этого режима'};
       let code; do {code=String(randomInt(100000,1000000))} while(rooms.has(code));
-      r={code,kind,ranked,public:kind==='online'&&m.public===true,
-        players:[],rev:0,round:0,rules:normalizeRules(ranked?{}:m.rules),items:[],v4:m.protocol>=4};
+      const rules=normalizeRules(ranked&&!autoSolo?{}:m.rules);
+      if(autoSolo){
+        rules.mode='classic';
+        rules.endCondition='space';
+        if(![80,100,140].includes(rules.speed))rules.speed=100;
+        const range=[[10,15],[15,25],[20,30]].find(([min,max])=>min===rules.itemMin&&max===rules.itemMax);
+        [rules.itemMin,rules.itemMax]=range??[15,25];
+      }
+      r={code,kind,ranked,autoSolo,public:kind==='online'&&m.public===true,
+        players:[],rev:0,round:0,rules,items:[],v4:m.protocol>=4};
       if(kind==='bot')r.botDifficulty=normalizeBotDifficulty(ranked?null:m.botDifficulty);
       rooms.set(code,r);
     } else {
@@ -424,6 +439,8 @@ function action(m,account=null) {
   const session=sessions.get(m.token);
   if(!session) return {type:'ended',message:'Комната закрыта'};
   const {r,p}=session;p.seen=Date.now();
+  // An ordinary solo run only counts if the client is still exchanging messages after it ends.
+  if(r.autoSolo && r.status==='finished')saveRankedResult(r);
   if(m.type==='leave') {remove(r);return {type:'ended'}}
   if(m.type==='configure' && !r.ranked && r.players[0]===p && r.players.length===1 && r.status==='waiting') {
     r.rules=normalizeRules(m.rules);reset(r);publish(r);return snapshot(r,p);

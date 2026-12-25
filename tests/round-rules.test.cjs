@@ -7,7 +7,7 @@ const { join } = require('node:path');
 const { test } = require('node:test');
 const vm = require('node:vm');
 
-function harness() {
+function harness(ladder=null) {
   let now = 100_000;
   const file = join(__dirname, '../server.cjs');
   const serverRequire = createRequire(file);
@@ -18,7 +18,7 @@ function harness() {
     setInterval: () => {},
     require(name) {
       if (name === 'node:http') return { createServer: () => ({ listen() {} }) };
-      if (name === './ladder.cjs') return { createLadder: () => null };
+      if (name === './ladder.cjs') return { createLadder: () => ladder };
       return serverRequire(name);
     }
   };
@@ -26,6 +26,35 @@ function harness() {
     '\n;({tick, snapshot, normalizeRules, action, sessions});', context, { filename: file });
   return { ...api, now: () => now, forward: ms => { now += ms; } };
 }
+
+test('ordinary online solo records the server-calculated result for the signed-in player', async () => {
+  const records = [];
+  const env = harness({ready:Promise.resolve(), record:async result=>records.push(result)});
+  const room = fixedRoom(env,{mode:'classic'});
+  room.kind='solo';
+  room.autoSolo=true;
+  room.ranked=true;
+  room.matchId='ordinary-solo';
+  room.players.splice(1);
+  const [player]=room.players;
+  player.account={id:'signed-in'};
+  player.body=[cell(16,4),cell(15,4),cell(14,4),cell(13,4)];
+  room.food=cell(17,4);
+  env.tick(room);
+  assert.equal(player.score,10);
+  assert.equal(records.length,0);
+  env.forward(100);
+  env.tick(room);
+  assert.equal(room.status,'finished');
+  assert.equal(records.length,0);
+  env.sessions.set('solo', {r:room, p:player});
+  env.action({type:'poll',token:'solo'});
+  env.action({type:'poll',token:'solo'});
+  assert.equal(records.length,1);
+  assert.equal(records[0].mode,'solo');
+  assert.equal(records[0].accountIds[0],'signed-in');
+  assert.equal(records[0].score,10);
+});
 
 function cell(x, y) { return {x, y}; }
 
