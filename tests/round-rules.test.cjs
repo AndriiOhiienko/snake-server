@@ -316,3 +316,17 @@ test('a player returning after the reconnect deadline cannot change the result',
   assert.equal(result.status,'finished');
   assert.equal(result.result.winner,0);
 });
+
+test('declining a return after closing the app ends the same round for the other player', () => {
+  const env=harness();
+  const room=connectedMatch(env);
+  room.players.forEach(p=>{p.resumeReady=true});
+  assert.equal(env.action({type:'detach',token:'rival'}).type,'detached');
+  assert.equal(env.action({type:'checkReturn',token:'rival'}).type,'returnAvailable');
+  assert.equal(env.action({type:'leave',token:'rival'}).type,'ended');
+  const result=env.action({type:'poll',token:'host'});
+  assert.equal(result.status,'finished');
+  assert.equal(result.result.winner,0);
+  assert.equal(result.result.reason,'disconnect');
+  assert.equal(env.action({type:'checkReturn',token:'rival'}).type,'ended');
+});

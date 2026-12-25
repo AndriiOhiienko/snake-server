@@ -19,8 +19,8 @@ test('new clients: lobbies, bot, and account-backed ranked solo over HTTP',async
     method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload)
   })).json();
   const serverInfo=await (await fetch(root)).json();
-  assert.equal(serverInfo.release,'1.6.6');
-  assert.equal(serverInfo.protocol,5);
+  assert.equal(serverInfo.release,'1.7.0');
+  assert.equal(serverInfo.protocol,6);
   const cancelled=await post({type:'findMatch',protocol:5});
   assert.equal(cancelled.searching,true);
   assert.deepEqual((await post({type:'list'})).lobbies,[]);
@@ -65,7 +65,8 @@ test('new clients: lobbies, bot, and account-backed ranked solo over HTTP',async
   assert.deepEqual((await post({type:'list'})).lobbies,[]);
   assert.equal((await post({type:'join',protocol:4,code:closed.code})).status,'ready');
   assert.equal((await post({type:'createSolo',protocol:4})).type,'error');
-  const account=await post({type:'register',username:'SmokePlayer',password:randomUUID()});
+  const password=randomUUID();
+  const account=await post({type:'register',username:'SmokePlayer',password});
   assert.equal(account.account.username,'SmokePlayer');
   const rankedBot=await post({type:'createBot',protocol:4,ranked:true,botDifficulty:'easy',accountToken:account.accountToken});
   assert.equal(rankedBot.botDifficulty,'medium');
@@ -98,4 +99,66 @@ test('new clients: lobbies, bot, and account-backed ranked solo over HTTP',async
   assert.equal(standing.bestScore,290);
   assert.equal(standing.played,2);
   for(const mode of ['online','bot'])assert.deepEqual((await post({type:'leaderboard',mode})).rows,[]);
+
+  const second=await post({type:'register',username:'SmokeRival',password:randomUUID()});
+  const otherToken=second.accountToken;
+  const duplicate=await post({type:'login',username:'SmokePlayer',password});
+  assert.notEqual(duplicate.accountToken,account.accountToken);
+  assert.equal(duplicate.account.username,account.account.username);
+  const ordinaryLobby=await post({type:'create',protocol:6,pause:true,public:true,
+    rules:{width:24,speed:80},accountToken:account.accountToken});
+  assert.match((await post({type:'join',protocol:6,code:ordinaryLobby.code,accountToken:duplicate.accountToken})).message,/своего аккаунта/);
+  const opponent=await post({type:'join',protocol:6,pause:true,code:ordinaryLobby.code,accountToken:otherToken});
+  assert.equal(opponent.ranked,true);
+  assert.equal(opponent.rules.width,24);
+  assert.equal(opponent.rules.speed,80);
+  await post({type:'ready',token:ordinaryLobby.token});
+  await post({type:'ready',token:opponent.token});
+  await post({type:'detach',token:opponent.token});
+  assert.equal((await post({type:'checkReturn',token:opponent.token})).type,'returnAvailable');
+  const returning=await post({type:'rejoin',token:opponent.token});
+  assert.equal(returning.status,'reconnecting');
+  assert.equal(returning.confirmResume,true);
+  assert.equal(returning.ready[returning.you],false);
+  assert.equal((await post({type:'poll',token:ordinaryLobby.token})).step,0);
+  const continued=await post({type:'resumeReady',token:opponent.token,round:returning.round,inputEpoch:returning.inputEpoch});
+  assert.equal(continued.status,'running');
+  assert.deepEqual(continued.players.map(p=>p.body),returning.players.map(p=>p.body));
+
+  async function onlineStandings(played) {
+    for(let i=0;i<30;i++){
+      const {rows}=await post({type:'leaderboard',mode:'online'});
+      if(rows.length===2&&rows.every(row=>row.played===played))return rows;
+      await new Promise(resolve=>setTimeout(resolve,35));
+    }
+    assert.fail('Completed games did not appear in the online rankings');
+  }
+  await post({type:'leave',token:opponent.token});
+  const lobbyRows=await onlineStandings(1);
+  assert.equal(lobbyRows.find(row=>row.username==='SmokePlayer').wins,1);
+  assert.equal(lobbyRows.find(row=>row.username==='SmokeRival').wins,0);
+  await post({type:'leave',token:ordinaryLobby.token});
+
+  const quickHost=await post({type:'findMatch',protocol:6,accountToken:account.accountToken,
+    rules:{width:30,speed:60,shape:'portals'}});
+  assert.match((await post({type:'findMatch',protocol:6,accountToken:duplicate.accountToken})).message,/уже идёт поиск/);
+  assert.equal((await post({type:'configure',token:quickHost.token,rules:{width:30,speed:60}})).rules.speed,100);
+  const quickGuest=await post({type:'findMatch',protocol:6,pause:true,accountToken:otherToken});
+  assert.equal(quickGuest.ranked,true);
+  assert.equal(quickGuest.rules.width,18);
+  assert.equal(quickGuest.rules.shape,'rectangle');
+  assert.equal(quickGuest.rules.speed,100);
+  await post({type:'ready',token:quickHost.token});
+  await post({type:'ready',token:quickGuest.token});
+  let state;
+  for(let i=0;i<42;i++){
+    await post({type:'poll',token:quickHost.token});
+    state=await post({type:'poll',token:quickGuest.token});
+    if(state.status==='finished')break;
+    await new Promise(resolve=>setTimeout(resolve,125));
+  }
+  assert.equal(state.status,'finished');
+  assert.equal(state.result.reason,'collision');
+  await onlineStandings(2);
+  await post({type:'leave',token:quickHost.token});
 });
