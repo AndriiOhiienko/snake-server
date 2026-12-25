@@ -381,3 +381,30 @@ test('online round completion sends each player score to the leaderboard', () =>
   assert.equal(records.length,1);
   assert.equal(records[0].scores.join(','),'100,30');
 });
+
+test('all four edges wrap; an occupied destination still collides', () => {
+  for (const [dir,x,y,dx,dy] of [
+    ['RIGHT',17,8,1,0],['LEFT',0,8,-1,0],['UP',8,0,0,-1],['DOWN',8,21,0,1]
+  ]) {
+    for (const blocked of [false,true]) {
+      const env=harness();
+      const room=fixedRoom(env,{mode:'classic',shape:'wrap'});
+      const [host,rival]=room.players;
+      const exit=cell((x+dx+18)%18,(y+dy+22)%22);
+      host.dir=dir;
+      host.body=[cell(x,y),cell(x-dx,y-dy)];
+      if(blocked)host.body.push(exit,cell(10,10));
+      rival.dir='LEFT';
+      rival.body=[cell(13,15),cell(14,15)];
+      room.food=cell(10,4);
+      env.tick(room);
+      if(blocked)assert.equal(room.result.reason,'collision');
+      else{
+        assert.equal(room.status,'running');
+        assert.equal(host.body[0].x,exit.x);
+        assert.equal(host.body[0].y,exit.y);
+        assert.equal(host.dir,dir);
+      }
+    }
+  }
+});

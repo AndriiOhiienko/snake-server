@@ -1,4 +1,4 @@
-const { portalExit } = require('./portals.cjs');
+const { portalExit, wrapCell } = require('./portals.cjs');
 
 const difficulties = {
   easy: { detour: 8, turnDelay: 0.25, surpriseMiss: 0.40 },
@@ -27,7 +27,8 @@ function chooseBotDirection(room, bot, dirs, isOpen, spawned, random = Math.rand
   const rivalHead = rival?.body[0];
   const rivalMoves = rivalHead && !spawned.has(rival);
   const portals = room.portals ?? [];
-  const move = (cell, delta) => portalExit(portals, advance(cell, delta));
+  const entryFor = (cell, delta) => wrapCell(room.rules, advance(cell, delta));
+  const move = (cell, delta) => portalExit(portals, entryFor(cell, delta));
   const visibleNext = rivalMoves ? move(rivalHead, dirs[rival.dir]) : null;
   const queuedDirection = rival?.turns[0]?.direction;
   const actualNext = rivalMoves ? move(rivalHead, dirs[queuedDirection ?? rival.dir]) : null;
@@ -58,13 +59,13 @@ function chooseBotDirection(room, bot, dirs, isOpen, spawned, random = Math.rand
 
   const queue = new Int16Array(walkable.length);
   const moves = Object.values(dirs);
-  const outgoing = portals.length ? Array.from(walkable,()=>[]) : null;
-  const incoming = portals.length ? Array.from(walkable,()=>[]) : null;
+  const outgoing = (portals.length || room.rules.shape==='wrap') ? Array.from(walkable,()=>[]) : null;
+  const incoming = (portals.length || room.rules.shape==='wrap') ? Array.from(walkable,()=>[]) : null;
   if(outgoing && incoming) for(let y=0;y<height;y++)for(let x=0;x<width;x++){
     const from={x,y}, index=key(from);
     if(walkable[index])continue;
     for(const delta of moves){
-      const entry=advance(from,delta);
+      const entry=entryFor(from,delta);
       if(!isOpen(room,entry)||walkable[key(entry)])continue;
       const to=key(portalExit(portals,entry));
       if(walkable[to])continue;
@@ -106,7 +107,7 @@ function chooseBotDirection(room, bot, dirs, isOpen, spawned, random = Math.rand
   const candidates = [];
   for (const [direction, delta] of Object.entries(dirs)) {
     if (delta[0] * dx + delta[1] * dy < 0) continue;
-    const entry = advance(head, delta);
+    const entry = entryFor(head, delta);
     const cell = portalExit(portals,entry);
     const index = key(cell);
     if (!isOpen(room, entry) || ownBody.has(key(entry)) || ownBody.has(index) ||

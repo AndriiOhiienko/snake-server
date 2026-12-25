@@ -2,7 +2,7 @@ const http = require('node:http');
 const {randomUUID,randomInt} = require('node:crypto');
 const {createLadder, LadderError} = require('./ladder.cjs');
 const {chooseBotDirection, normalizeBotDifficulty} = require('./bot.cjs');
-const {portalPair,isPortal,portalExit} = require('./portals.cjs');
+const {portalPair,isPortal,portalExit,wrapCell} = require('./portals.cjs');
 const ladder = createLadder({
   path:process.env.SNAKE_LADDER_DB,
   url:process.env.TURSO_DATABASE_URL,
@@ -53,7 +53,7 @@ function normalizeRules(raw={}) {
   r.speed=Math.max(60,Math.min(250,Number(r.speed)||100));
   r.width=[18,24,30].includes(Number(r.width))?Number(r.width):18;
   r.height=({18:22,24:28,30:36})[r.width];
-  r.shape=['rectangle','clipped','island','portals'].includes(r.shape)?r.shape:'rectangle';
+  r.shape=['rectangle','clipped','island','portals','wrap'].includes(r.shape)?r.shape:'rectangle';
   r.bonuses=!!r.bonuses; r.traps=!!r.traps;
   r.itemMin=Math.max(5,Math.min(60,Math.round(Number(r.itemMin)||15)));
   r.itemMax=Math.max(r.itemMin,Math.min(90,Math.round(Number(r.itemMax)||25)));
@@ -98,13 +98,13 @@ function safePath(r,head,dir,ignore) {
   const portals=r.portals??[];
   let approaching=opponent?.body[0];
   for(let step=1;step<=3;step++){
-    const c={x:head.x+dx*step,y:head.y+dy*step};
+    const c=wrapCell(r.rules,{x:head.x+dx*step,y:head.y+dy*step});
     if(!isOpen(r,c)||isPortal(portals,c)||r.players.some(p=>!ignore.includes(p)&&p.body.some(b=>eq(b,c))))return false;
     if(r.food&&eq(r.food,c)||(r.items||[]).some(i=>eq(i.cell,c)))return false;
     if(opponent){
       const [ox,oy]=dirs[opponent.dir];
-      approaching=portalExit(portals,{x:approaching.x+ox,y:approaching.y+oy});
-      for(let j=0;j<=3;j++)if(eq(approaching,{x:head.x+dx*j,y:head.y+dy*j}))return false;
+      approaching=portalExit(portals,wrapCell(r.rules,{x:approaching.x+ox,y:approaching.y+oy}));
+      for(let j=0;j<=3;j++)if(eq(approaching,wrapCell(r.rules,{x:head.x+dx*j,y:head.y+dy*j})))return false;
     }
   }
   return true;
@@ -369,7 +369,7 @@ function tick(r) {
     const turn=p.turns.shift();
     if(turn){p.dir=turn.direction;p.applied=turn.seq}
     const [x,y]=dirs[p.dir];
-    return {x:p.body[0].x+x,y:p.body[0].y+y};
+    return wrapCell(r.rules,{x:p.body[0].x+x,y:p.body[0].y+y});
   });
   const n=entries.map(cell=>cell&&portalExit(r.portals??[],cell));
   let dead=collisions(r,n,entries);
@@ -381,13 +381,13 @@ function tick(r) {
     let best=0, turn=null;
     for(const [dir,[x,y]] of Object.entries(dirs)){
       if(x*dx+y*dy!==0)continue;
-      const entry={x:h.x+x,y:h.y+y},next=portalExit(r.portals??[],entry);
+      const entry=wrapCell(r.rules,{x:h.x+x,y:h.y+y}),next=portalExit(r.portals??[],entry);
       const trial=n.slice();trial[i]=next;
       const trialEntries=entries.slice();trialEntries[i]=entry;
       if(collisions(r,trial,trialEntries)[i])continue;
       let distance=1;
       for(let j=1;j<=3;j++){
-        const c={x:next.x+j*x,y:next.y+j*y};
+        const c=wrapCell(r.rules,{x:next.x+j*x,y:next.y+j*y});
         if(!isOpen(r,c)||(j>1&&r.players.some(q=>q.body.some(b=>eq(b,c))))||
            (n[1-i]&&eq(n[1-i],c))||r.items.some(it=>it.kind==='bomb'&&eq(it.cell,c)))break;
         distance++;
@@ -514,6 +514,7 @@ function action(m,account=null,searchMatch=false) {
       if((ranked||kind==='bot')&&!(m.protocol>=4))return {type:'error',message:'Обнови игру для этого режима'};
       let code; do {code=String(randomInt(100000,1000000))} while(rooms.has(code));
       const rules=normalizeRules(searchMatch?quickRules:ranked&&!autoSolo?{}:m.rules);
+      if(rules.shape==='wrap'&&!(m.protocol>=7))return {type:'error',message:'Для сквозных стен обнови игру'};
       if(rules.shape==='portals'&&!(m.protocol>=5))
         return {type:'error',message:'Для арены с порталами обнови игру'};
       if(autoSolo){
@@ -536,6 +537,7 @@ function action(m,account=null,searchMatch=false) {
       if(r.ranked&&(!account||!(m.protocol>=4)))
         return {type:'error',message:'Для рейтингового матча нужны два разных аккаунта и обновлённая игра'};
       if(r.quick&&!searchMatch)return {type:'error',message:'Эта комната доступна через поиск соперника'};
+      if(r.rules.shape==='wrap'&&!(m.protocol>=7))return {type:'error',message:'Для сквозных стен обнови игру'};
       if(r.rules.shape==='portals'&&!(m.protocol>=5))
         return {type:'error',message:'Для арены с порталами обнови игру'};
     }
@@ -544,6 +546,7 @@ function action(m,account=null,searchMatch=false) {
     p.v4=m.protocol>=4;
     p.reconnects=m.protocol>=5;
     p.resumeReady=m.protocol>=6;
+    p.wraps=m.protocol>=7;
     if(account)p.account=account;
     r.players.push(p);sessions.set(p.token,{r,p});
     if(r.kind==='online'&&r.players.length===2)r.ranked=r.players.every(q=>q.v4&&q.account);
@@ -589,6 +592,7 @@ function action(m,account=null,searchMatch=false) {
   if(m.type==='leave') {remove(r);return {type:'ended'}}
   if(m.type==='configure' && !r.quick && !r.ranked && r.players[0]===p && r.players.length===1 && r.status==='waiting') {
     const rules=normalizeRules(m.rules);
+    if(rules.shape==='wrap'&&!p.wraps)return {type:'error',message:'Для сквозных стен обнови игру'};
     if(rules.shape==='portals'&&!p.reconnects)return {type:'error',message:'Для арены с порталами обнови игру'};
     r.rules=rules;reset(r);publish(r);return snapshot(r,p);
   }
@@ -652,7 +656,7 @@ setInterval(()=>{
 },20);
 const server=http.createServer((req,res)=>{
   const reply=(obj,status=200)=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});res.end(JSON.stringify(obj))};
-  if(req.method==='GET' && req.url==='/') return reply({game:'Snake',status:'online',release:'1.7.1',revision:process.env.RENDER_GIT_COMMIT,protocol:6,lobbies:true,bot:true,portals:true,quickMatch:true,reconnect:true,invites:true,accounts:!!ladder,region:process.env.RENDER_REGION});
+  if(req.method==='GET' && req.url==='/') return reply({game:'Snake',status:'online',release:'1.7.2',revision:process.env.RENDER_GIT_COMMIT,protocol:6,lobbies:true,bot:true,portals:true,quickMatch:true,reconnect:true,invites:true,accounts:!!ladder,region:process.env.RENDER_REGION});
   const invite=req.method==='GET'&&/^\/invite\/([0-9]{6})$/.exec(req.url);
   if(invite){
     const code=invite[1];

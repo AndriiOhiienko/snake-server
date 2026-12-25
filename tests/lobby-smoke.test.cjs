@@ -19,7 +19,7 @@ test('new clients: lobbies, bot, and account-backed ranked solo over HTTP',async
     method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload)
   })).json();
   const serverInfo=await (await fetch(root)).json();
-  assert.equal(serverInfo.release,'1.7.1');
+  assert.equal(serverInfo.release,'1.7.2');
   assert.equal(serverInfo.protocol,6);
   const cancelled=await post({type:'findMatch',protocol:5});
   assert.equal(cancelled.searching,true);

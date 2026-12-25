@@ -13,4 +13,8 @@ function portalExit(pair, cell) {
   return index < 0 ? cell : pair[1 - index];
 }
 
-module.exports = { portalPair, isPortal, portalExit };
+function wrapCell({shape,width,height},cell) {
+  return shape==='wrap'?{x:(cell.x+width)%width,y:(cell.y+height)%height}:cell;
+}
+
+module.exports = { portalPair, isPortal, portalExit, wrapCell };
