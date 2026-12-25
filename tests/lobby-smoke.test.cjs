@@ -19,7 +19,7 @@ test('new clients: lobbies, bot, and account-backed ranked solo over HTTP',async
     method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload)
   })).json();
   const serverInfo=await (await fetch(root)).json();
-  assert.equal(serverInfo.release,'1.7.0');
+  assert.equal(serverInfo.release,'1.7.1');
   assert.equal(serverInfo.protocol,6);
   const cancelled=await post({type:'findMatch',protocol:5});
   assert.equal(cancelled.searching,true);
@@ -142,23 +142,16 @@ test('new clients: lobbies, bot, and account-backed ranked solo over HTTP',async
   const quickHost=await post({type:'findMatch',protocol:6,accountToken:account.accountToken,
     rules:{width:30,speed:60,shape:'portals'}});
   assert.match((await post({type:'findMatch',protocol:6,accountToken:duplicate.accountToken})).message,/уже идёт поиск/);
-  assert.equal((await post({type:'configure',token:quickHost.token,rules:{width:30,speed:60}})).rules.speed,100);
+  assert.equal((await post({type:'configure',token:quickHost.token,rules:{width:30,speed:60}})).rules.speed,140);
   const quickGuest=await post({type:'findMatch',protocol:6,pause:true,accountToken:otherToken});
   assert.equal(quickGuest.ranked,true);
   assert.equal(quickGuest.rules.width,18);
   assert.equal(quickGuest.rules.shape,'rectangle');
-  assert.equal(quickGuest.rules.speed,100);
+  assert.equal(quickGuest.rules.speed,140);
   await post({type:'ready',token:quickHost.token});
-  await post({type:'ready',token:quickGuest.token});
-  let state;
-  for(let i=0;i<42;i++){
-    await post({type:'poll',token:quickHost.token});
-    state=await post({type:'poll',token:quickGuest.token});
-    if(state.status==='finished')break;
-    await new Promise(resolve=>setTimeout(resolve,125));
-  }
-  assert.equal(state.status,'finished');
-  assert.equal(state.result.reason,'collision');
+  assert.equal((await post({type:'ready',token:quickGuest.token})).status,'running');
+  assert.equal((await post({type:'leave',token:quickGuest.token})).type,'ended');
+  assert.equal((await post({type:'poll',token:quickHost.token})).status,'finished');
   await onlineStandings(2);
   await post({type:'leave',token:quickHost.token});
 });

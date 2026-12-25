@@ -18,10 +18,11 @@ async function run(file) {
   assert.deepEqual(await ladder.lookupAccount(otherSession.token), first.account);
 
   const accountIds = [first.account.id, second.account.id];
-  assert.equal(await ladder.record({ id: 'ranked-match', mode: 'online', accountIds, winner: 0 }), true);
-  assert.equal(await ladder.record({ id: 'ranked-match', mode: 'online', accountIds, winner: 1 }), false);
-  await assert.rejects(() => ladder.record({ id: 'self-match', mode: 'online', accountIds: [accountIds[0], accountIds[0]], winner: 0 }));
-  await assert.rejects(() => ladder.record({ id: 'unknown-account', mode: 'online', accountIds: [accountIds[0], 'missing'], winner: 0 }));
+  assert.equal(await ladder.record({ id: 'ranked-match', mode: 'online', accountIds, winner: 0, scores:[40,100] }), true);
+  assert.equal(await ladder.record({ id: 'ranked-match', mode: 'online', accountIds, winner: 1, scores:[80,160] }), false);
+  assert.equal(await ladder.record({ id: 'second-match', mode: 'online', accountIds, winner: 0, scores:[60,30] }), true);
+  await assert.rejects(() => ladder.record({ id: 'self-match', mode: 'online', accountIds: [accountIds[0], accountIds[0]], winner: 0, scores:[0,0] }));
+  await assert.rejects(() => ladder.record({ id: 'unknown-account', mode: 'online', accountIds: [accountIds[0], 'missing'], winner: 0, scores:[0,0] }));
   await ladder.record({ id: 'solo-1', mode: 'solo', accountIds: [accountIds[0]], score: 40 });
   await ladder.record({ id: 'solo-2', mode: 'solo', accountIds: [accountIds[0]], score: 10 });
   await ladder.record({ id: 'bot-1', mode: 'bot', accountIds: [accountIds[1]], winner: 0 });
@@ -29,7 +30,9 @@ async function run(file) {
   ladder.close();
   ladder = createLadder({ path: file, clock: () => now });
   assert.deepEqual(await ladder.lookupAccount(otherSession.token), first.account);
-  assert.deepEqual((await ladder.list('online')).map(row => [row.rating, row.played]), [[1216, 1], [1184, 1]]);
+  const online=await ladder.list('online');
+  assert.deepEqual(online.map(row => [row.username,row.bestScore,row.played]), [['Змей_2',100,2],['Змей_1',60,2]]);
+  assert.ok(online[0].rating<online[1].rating);
   assert.deepEqual((await ladder.list('solo')).map(row => [row.bestScore, row.played]), [[40, 2]]);
   assert.deepEqual((await ladder.list('bot')).map(row => [row.username, row.wins]), [['Змей_2', 1]]);
   const day = 24 * 60 * 60 * 1000;

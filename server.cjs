@@ -43,6 +43,7 @@ function food(r) {
   return cells.length?cells[randomInt(cells.length)]:null;
 }
 const defaults={mode:'classic',respawnSeconds:3,speed:100,width:18,height:22,shape:'rectangle',bonuses:false,traps:false,itemMin:15,itemMax:25};
+const quickRules={...defaults,speed:140};
 function normalizeRules(raw={}) {
   const allowed=[...Object.keys(defaults),'endCondition','targetScore','timeLimitSeconds'];
   const input=raw&&typeof raw==='object'?raw:{};
@@ -150,7 +151,8 @@ function saveRankedResult(r) {
   if(!ladder || !r.ranked || !result || r.savedMatchId===r.matchId) return;
   r.savedMatchId=r.matchId;
   const accountIds=r.players.filter(p=>!p.bot).map(p=>p.account.id);
-  const entry={id:r.matchId,mode:r.kind,accountIds,winner:result.winner,score:r.players[0].score};
+  const entry={id:r.matchId,mode:r.kind,accountIds,winner:result.winner,score:r.players[0].score,
+    scores:r.kind==='online'?r.players.map(p=>p.score):null};
   result.saving=true;
   void (async()=>{
     for(let i=0;i<3;i++){
@@ -268,9 +270,12 @@ function maintainRoom(r, now) {
       else r.status='paused';
       publish(r);
     }else{
-      if(r.reconnect.manual)r.players.forEach((p,i)=>{if(missing[i])p.ready=false;});
+      let changed=false;
+      if(r.reconnect.manual)r.players.forEach((p,i)=>{
+        if(missing[i]&&p.ready){p.ready=false;changed=true;}
+      });
       const seconds=Math.ceil((r.reconnect.until-now)/1000);
-      if(seconds!==r.reconnect.seconds){r.reconnect.seconds=seconds;publish(r);}
+      if(changed||seconds!==r.reconnect.seconds){r.reconnect.seconds=seconds;publish(r);}
     }
     return;
   }
@@ -316,7 +321,7 @@ function tick(r) {
     return;
   }
   if(now<(r.nextTick||r.begin))return;
-  r.nextTick=Math.max(now+1,r.nextTick+r.rules.speed);
+  r.nextTick=now-r.nextTick>=r.rules.speed?now+r.rules.speed:r.nextTick+r.rules.speed;
   r.items=r.items.filter(i=>i.expires>now);
   for(const p of r.players) if(p.shield && p.shieldUntil<=now)p.shield=false;
   if((r.rules.bonuses||r.rules.traps) && now>=r.nextItem) {
@@ -508,7 +513,7 @@ function action(m,account=null,searchMatch=false) {
       if(ranked&&!account)return {type:'error',message:'Для рейтинга войди в аккаунт'};
       if((ranked||kind==='bot')&&!(m.protocol>=4))return {type:'error',message:'Обнови игру для этого режима'};
       let code; do {code=String(randomInt(100000,1000000))} while(rooms.has(code));
-      const rules=normalizeRules(ranked&&!autoSolo?{}:m.rules);
+      const rules=normalizeRules(searchMatch?quickRules:ranked&&!autoSolo?{}:m.rules);
       if(rules.shape==='portals'&&!(m.protocol>=5))
         return {type:'error',message:'Для арены с порталами обнови игру'};
       if(autoSolo){
@@ -647,7 +652,7 @@ setInterval(()=>{
 },20);
 const server=http.createServer((req,res)=>{
   const reply=(obj,status=200)=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});res.end(JSON.stringify(obj))};
-  if(req.method==='GET' && req.url==='/') return reply({game:'Snake',status:'online',release:'1.7.0',revision:process.env.RENDER_GIT_COMMIT,protocol:6,lobbies:true,bot:true,portals:true,quickMatch:true,reconnect:true,invites:true,accounts:!!ladder,region:process.env.RENDER_REGION});
+  if(req.method==='GET' && req.url==='/') return reply({game:'Snake',status:'online',release:'1.7.1',revision:process.env.RENDER_GIT_COMMIT,protocol:6,lobbies:true,bot:true,portals:true,quickMatch:true,reconnect:true,invites:true,accounts:!!ladder,region:process.env.RENDER_REGION});
   const invite=req.method==='GET'&&/^\/invite\/([0-9]{6})$/.exec(req.url);
   if(invite){
     const code=invite[1];

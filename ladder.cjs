@@ -128,7 +128,7 @@ function createLadder({ path, url, authToken, clock = Date.now } = {}) {
 
   const leaderQueries = Object.fromEntries(Object.entries({
     solo: 's.best_score DESC',
-    online: 's.rating DESC',
+    online: 's.best_score DESC',
     bot: 's.wins DESC, s.played ASC'
   }).map(([mode, order]) => [mode, prepare(`
     SELECT a.id AS accountId, a.username, s.rating, s.best_score AS bestScore, s.played, s.wins, s.draws
@@ -236,7 +236,7 @@ function createLadder({ path, url, authToken, clock = Date.now } = {}) {
     return (await leaderQueries[mode](db, mode, count)).rows.map((row, index) => ({ rank: index + 1, ...row }));
   }
 
-  async function record({ id, mode, accountIds, winner = null, score = null }) {
+  async function record({ id, mode, accountIds, winner = null, score = null, scores = null }) {
     if (typeof id !== 'string' || !id || id.length > 128 || !modes.has(mode) ||
         !Array.isArray(accountIds) || accountIds.length !== (mode === 'online' ? 2 : 1) ||
         accountIds.some(account => typeof account !== 'string' || !account) ||
@@ -245,6 +245,10 @@ function createLadder({ path, url, authToken, clock = Date.now } = {}) {
     }
     if (mode === 'solo' ? !Number.isSafeInteger(score) || score < 0 : ![0, 1, null].includes(winner)) {
       throw new TypeError('Invalid ranked match outcome');
+    }
+    if (mode === 'online' && (!Array.isArray(scores) || scores.length !== 2 ||
+        scores.some(value => !Number.isSafeInteger(value) || value < 0))) {
+      throw new TypeError('Invalid online scores');
     }
     const [first, second = null] = accountIds;
     return transaction(async tx => {
@@ -262,8 +266,8 @@ function createLadder({ path, url, authToken, clock = Date.now } = {}) {
         const expected = 1 / (1 + 10 ** ((two - one) / 400));
         const change = Math.round(32 * (actual - expected));
         const draw = Number(winner === null);
-        await updateStanding(tx, mode, first, one + change, 0, Number(winner === 0), draw);
-        await updateStanding(tx, mode, second, two - change, 0, Number(winner === 1), draw);
+        await updateStanding(tx, mode, first, one + change, scores[0], Number(winner === 0), draw);
+        await updateStanding(tx, mode, second, two - change, scores[1], Number(winner === 1), draw);
       }
       return true;
     });

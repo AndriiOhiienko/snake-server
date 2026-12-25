@@ -330,3 +330,54 @@ test('declining a return after closing the app ends the same round for the other
   assert.equal(result.result.reason,'disconnect');
   assert.equal(env.action({type:'checkReturn',token:'rival'}).type,'ended');
 });
+
+test('heartbeat loss notifies the other player and a returning player must confirm', () => {
+  const env=harness();
+  const room=connectedMatch(env);
+  const [host,rival]=room.players;
+  room.players.forEach(p=>{p.resumeReady=true});
+  const hostMessages=[];
+  host.stream={write:data=>hostMessages.push(JSON.parse(data.slice(6)))};
+  env.forward(2650);
+  env.action({type:'ping',token:'host'});
+  env.maintainRoom(room,env.now());
+  const stopped=hostMessages.at(-1);
+  assert.equal(stopped.status,'reconnecting');
+  assert.equal(stopped.confirmResume,true);
+  assert.equal(stopped.ready[stopped.you],true);
+  assert.equal(stopped.reconnectSeconds,45);
+  const returned=env.action({type:'poll',token:'rival'});
+  env.maintainRoom(room,env.now());
+  assert.equal(returned.ready[returned.you],false);
+  assert.equal(room.status,'reconnecting');
+  assert.equal(room.step,0);
+  assert.equal(env.action({type:'resumeReady',token:'rival',inputEpoch:returned.inputEpoch}).status,'running');
+});
+
+test('a late server tick waits a full interval before taking another step', () => {
+  const env=harness();
+  const room=fixedRoom(env,{speed:140});
+  env.forward(380);
+  env.tick(room);
+  assert.equal(room.step,1);
+  assert.equal(room.nextTick,env.now()+140);
+  env.forward(20);
+  env.tick(room);
+  assert.equal(room.step,1);
+});
+
+test('online round completion sends each player score to the leaderboard', () => {
+  const records=[];
+  const env=harness({ready:Promise.resolve(),record:async result=>records.push(result)});
+  const room=fixedRoom(env,{endCondition:'score',targetScore:100});
+  room.ranked=true;
+  room.matchId='scores-from-round';
+  room.players[0].account={id:'host'};
+  room.players[1].account={id:'guest'};
+  room.players[0].score=90;
+  room.players[1].score=30;
+  env.tick(room);
+  assert.equal(room.status,'finished');
+  assert.equal(records.length,1);
+  assert.equal(records[0].scores.join(','),'100,30');
+});
