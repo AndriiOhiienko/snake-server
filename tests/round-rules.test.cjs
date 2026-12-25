@@ -84,6 +84,22 @@ test('score condition ends once, after a legitimate apple pickup', () => {
   assert.equal(room.rev, revision);
 });
 
+test('an apple remains in place when both snakes collide on its cell', () => {
+  const env = harness();
+  const room = fixedRoom(env);
+  const [host, rival] = room.players;
+  rival.body = [cell(11,4),cell(12,4),cell(13,4),cell(14,4)];
+  rival.dir = 'LEFT';
+  const apple = room.food;
+
+  env.tick(room);
+
+  assert.equal(host.body.length, 0);
+  assert.equal(rival.body.length, 0);
+  assert.equal(host.score + rival.score, 0);
+  assert.equal(room.food, apple);
+});
+
 test('golden apple gives three cells and thirty points towards a score win', () => {
   const env = harness();
   const room = fixedRoom(env, {endCondition:'score', targetScore:30});

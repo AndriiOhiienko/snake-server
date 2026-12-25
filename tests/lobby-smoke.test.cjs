@@ -1,4 +1,5 @@
 const {test}=require('node:test');
+const {randomUUID}=require('node:crypto');
 const assert=require('node:assert/strict');
 const {spawn}=require('node:child_process');
 const {once}=require('node:events');
@@ -36,7 +37,7 @@ test('new clients: lobbies, bot, and account-backed ranked solo over HTTP',async
   assert.deepEqual((await post({type:'list'})).lobbies,[]);
   assert.equal((await post({type:'join',protocol:4,code:closed.code})).status,'ready');
   assert.equal((await post({type:'createSolo',protocol:4})).type,'error');
-  const account=await post({type:'register',username:'SmokePlayer',password:'stage-test-pass-2'});
+  const account=await post({type:'register',username:'SmokePlayer',password:randomUUID()});
   assert.equal(account.account.username,'SmokePlayer');
   const rankedBot=await post({type:'createBot',protocol:4,ranked:true,botDifficulty:'easy',accountToken:account.accountToken});
   assert.equal(rankedBot.botDifficulty,'medium');

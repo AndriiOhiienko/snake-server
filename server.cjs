@@ -314,7 +314,7 @@ function tick(r) {
     n[i]=turn?.next??null;
     dead=collisions(r,n);
   }
-  const eat=n.map(c=>c&&r.food&&eq(c,r.food));
+  const eat=n.map((c,i)=>!dead[i]&&c&&r.food&&eq(c,r.food));
   for(let i=0;i<2;i++) if(!dead[i]&&n[i]&&r.players[i].body.length) for(const item of r.items) if(eq(n[i],item.cell)) {
     if(item.kind==='apple') {
       r.players[i].grow+=goldenAppleCells;
