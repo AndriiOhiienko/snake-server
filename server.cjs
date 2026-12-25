@@ -505,6 +505,17 @@ const server=http.createServer((req,res)=>{
   req.on('end',async()=>{
     try {
       const m=JSON.parse(body);
+      if(m.type==='submitLocalSolo'){
+        const account=await ladder?.lookupAccount(m.accountToken);
+        if(!account)return reply({type:'error',message:'Войди в аккаунт, чтобы сохранять очки'});
+        const {roundId,score}=m;
+        if(typeof roundId!=='string'||!/^[a-f0-9]{32}$/.test(roundId)||
+           !Number.isSafeInteger(score)||score<0||score>2147483640||score%10!==0)
+          return reply({type:'error',message:'Некорректный результат партии'});
+        await ladder.record({id:'local:'+account.id+':'+roundId,mode:'solo',accountIds:[account.id],score});
+        const standing=await ladder.getSoloStanding(account.id);
+        return reply({type:'soloSaved',...standing});
+      }
       if(['register','login','logout','leaderboard'].includes(m.type)){
         if(!ladder)return reply({type:'error',message:'Аккаунты и рейтинги пока недоступны'});
         if(m.type==='leaderboard') return reply({type:'leaderboard',mode:m.mode,rows:await ladder.list(m.mode)});

@@ -136,6 +136,14 @@ function createLadder({ path, url, authToken, clock = Date.now } = {}) {
     ORDER BY ${order}, a.username_key ASC, a.id ASC
     LIMIT ?
   `)]));
+  const soloStanding = prepare(`
+    SELECT rank, bestScore FROM (
+      SELECT s.account_id, s.best_score AS bestScore,
+        ROW_NUMBER() OVER (ORDER BY s.best_score DESC, a.username_key ASC, a.id ASC) AS rank
+      FROM standings s JOIN accounts a ON a.id = s.account_id
+      WHERE s.mode = 'solo'
+    ) WHERE account_id = ?
+  `);
 
   let kdfsInFlight = 0;
   async function passwordKey(password, salt) {
@@ -255,7 +263,12 @@ function createLadder({ path, url, authToken, clock = Date.now } = {}) {
     });
   }
 
-  return { ready, register, login, lookupAccount, logout, list, record, close: () => db.close() };
+  async function getSoloStanding(accountId) {
+    await ready;
+    return (await soloStanding(db, accountId)).rows[0] ?? null;
+  }
+
+  return { ready, register, login, lookupAccount, logout, list, record, getSoloStanding, close: () => db.close() };
 }
 
 module.exports = { createLadder, LadderError };

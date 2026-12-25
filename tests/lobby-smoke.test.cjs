@@ -57,4 +57,17 @@ test('new clients: lobbies, bot, and account-backed ranked solo over HTTP',async
   assert.deepEqual((await post({type:'list'})).lobbies,[]);
   await post({type:'leave',token:ordinary.token});
   for(const mode of ['solo','online','bot'])assert.deepEqual((await post({type:'leaderboard',mode})).rows,[]);
+
+  const local={type:'submitLocalSolo',roundId:randomUUID().replaceAll('-',''),score:290};
+  assert.equal((await post(local)).type,'error');
+  const signedLocal={...local,accountToken:account.accountToken};
+  assert.equal((await post({...signedLocal,score:291})).type,'error');
+  assert.deepEqual(await post(signedLocal),{type:'soloSaved',rank:1,bestScore:290});
+  assert.deepEqual(await post(signedLocal),{type:'soloSaved',rank:1,bestScore:290});
+  assert.deepEqual(await post({...signedLocal,roundId:randomUUID().replaceAll('-',''),score:270}),
+    {type:'soloSaved',rank:1,bestScore:290});
+  const [standing]=(await post({type:'leaderboard',mode:'solo'})).rows;
+  assert.equal(standing.bestScore,290);
+  assert.equal(standing.played,2);
+  for(const mode of ['online','bot'])assert.deepEqual((await post({type:'leaderboard',mode})).rows,[]);
 });
